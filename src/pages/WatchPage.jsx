@@ -783,6 +783,8 @@ export default function WatchPage() {
 
   const epLabel = currentEpisode?.title || localItem?.epTitle || `Épisode ${epNumber}`;
 
+  // Son menu reste affiché quand les contrôles du lecteur se masquent.
+  const [castMenuOpen, setCastMenuOpen] = useState(false);
   const { castMediaFor, handleCastMediaFailed } = useCastFallback({
     title: `${animeTitle} — ${epLabel}`,
     poster: animeCover,
@@ -865,11 +867,15 @@ export default function WatchPage() {
               />
             )}
 
-            <div className="art-back-btn absolute right-5 top-5 z-[55]">
+            <div className={`art-back-btn absolute right-5 top-5 z-[55] ${castMenuOpen ? "is-open" : ""}`}>
               <CastControls
                 getMedia={() => (videoUrl ? castMediaFor(videoUrl) : null)}
                 getCurrentTime={() => playerApiRef.current?.getCurrentTime?.() || 0}
                 onMediaFailed={handleCastMediaFailed}
+                onCastStarted={() => {
+                  if (platform.isMobile) playerApiRef.current?.pause?.();
+                }}
+                onOpenChange={setCastMenuOpen}
               />
             </div>
 

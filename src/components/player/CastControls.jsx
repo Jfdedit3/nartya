@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Cast, Play, Pause, Square, Volume2, VolumeX, Loader2, X, RotateCw, Plus } from "lucide-react";
 import { toast } from "@/lib/toast";
+import { platform } from "@/platform";
 import { useCastStore } from "@/stores/useCastStore";
 
 // Au-delà, une recherche vide affiche l'aide.
@@ -26,13 +27,15 @@ function fmt(s) {
 }
 
 /**
- * Coque desktop uniquement.
+ * Coque desktop et Android.
  * @param {() => {url:string, contentType?:string, title?:string, poster?:string}|null} getMedia
  * @param {() => number} getCurrentTime position locale, pour reprendre au même endroit
  * @param {({deviceId:string, startAt:number}) => boolean} [onMediaFailed] la TV ne lit pas
  * cette vidéo ; true si la page relance le cast sur une autre source
+ * @param {() => void} [onCastStarted] la TV a pris la lecture
+ * @param {(open:boolean) => void} [onOpenChange]
  */
-export default function CastControls({ getMedia, getCurrentTime, onMediaFailed }) {
+export default function CastControls({ getMedia, getCurrentTime, onMediaFailed, onCastStarted, onOpenChange }) {
   const {
     available,
     devices,
@@ -43,6 +46,7 @@ export default function CastControls({ getMedia, getCurrentTime, onMediaFailed }
     lastError,
     mediaFailure,
     clearMediaFailure,
+    init,
     discover,
     addHost,
     loadDiagnostics,
@@ -69,9 +73,17 @@ export default function CastControls({ getMedia, getCurrentTime, onMediaFailed }
     const onClick = (e) => {
       if (boxRef.current && !boxRef.current.contains(e.target)) setOpen(false);
     };
-    document.addEventListener("mousedown", onClick);
-    return () => document.removeEventListener("mousedown", onClick);
+    // Pas `mousedown` : le lecteur mobile consomme les taps, il ne part jamais.
+    document.addEventListener("pointerdown", onClick);
+    return () => document.removeEventListener("pointerdown", onClick);
   }, []);
+
+  // Un cast lancé avant l'ouverture de la page s'affiche sans passer par la recherche.
+  useEffect(() => init(), [init]);
+
+  const onOpenChangeRef = useRef(onOpenChange);
+  onOpenChangeRef.current = onOpenChange;
+  useEffect(() => onOpenChangeRef.current?.(open), [open]);
 
   const startSearch = () => {
     setSearchExpired(false);
@@ -126,8 +138,10 @@ export default function CastControls({ getMedia, getCurrentTime, onMediaFailed }
     }
     const startAt = Math.floor(getCurrentTime?.() || 0);
     const res = await cast(id, { ...media, startAt });
-    if (res.success) toast.success("Lecture envoyée sur la TV");
-    else if (res.mediaFailed && onMediaFailed?.({ deviceId: id, startAt })) {
+    if (res.success) {
+      onCastStarted?.();
+      toast.success("Lecture envoyée sur la TV");
+    } else if (res.mediaFailed && onMediaFailed?.({ deviceId: id, startAt })) {
       toast.info("La TV ne lit pas cette source, essai d'une autre…");
     } else toast.error(res.error || "Cast impossible");
   };
@@ -194,7 +208,9 @@ export default function CastControls({ getMedia, getCurrentTime, onMediaFailed }
       </button>
 
       {open && (
-        <div className="absolute right-0 top-10 z-[60] w-72 overflow-hidden rounded-lg bg-surface/95 p-3 shadow-card ring-1 ring-white/10 backdrop-blur-xl animate-slide-up">
+        <div className={`absolute right-0 top-10 z-[60] w-72 rounded-lg ${
+            platform.isMobile ? "max-h-[calc(100dvh-5rem)] overflow-y-auto" : "overflow-hidden"
+          } bg-surface/95 p-3 shadow-card ring-1 ring-white/10 backdrop-blur-xl animate-slide-up`}>
           {!casting ? (
             <>
               <div className="mb-2 flex items-center justify-between">
@@ -220,9 +236,15 @@ export default function CastControls({ getMedia, getCurrentTime, onMediaFailed }
                     </p>
                   )}
                   <ul className="mb-2 list-disc space-y-1 pl-4">
-                    <li>La TV et ce PC doivent être sur le même réseau.</li>
+                    <li>
+                      {platform.isMobile
+                        ? "La TV et ce téléphone doivent être sur la même Wi-Fi."
+                        : "La TV et ce PC doivent être sur le même réseau."}
+                    </li>
                     <li>Coupe ton VPN s'il est actif.</li>
-                    <li>Si ton réseau Windows est en « Public », passe-le en « Privé ».</li>
+                    {platform.isDesktop && (
+                      <li>Si ton réseau Windows est en « Public », passe-le en « Privé ».</li>
+                    )}
                   </ul>
                   <button
                     type="button"

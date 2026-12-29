@@ -596,7 +596,38 @@ export const capacitorPlatform = definePlatform({
         onEffect: (cb) => onCoreJson("partyEffect", cb),
       }
     : null,
-  cast: null,
+  // Cast du cœur Rust, même contrat que la coque de bureau.
+  cast: isAndroid
+    ? {
+        async discover() {
+          if (!(await coreReady())) return [];
+          return (await coreCall("cast_discover")).devices || [];
+        },
+        async addHost(ip) {
+          if (!(await coreReady())) return CORE_MISSING;
+          return coreCall("cast_add_host", { ip: String(ip || "") });
+        },
+        async diagnostics() {
+          return (await coreReady()) ? coreCall("cast_diagnostics") : null;
+        },
+        async start(deviceId, media) {
+          if (!(await coreReady())) return CORE_MISSING;
+          // Facultative : sans elle, le cast marche mais sa notification reste masquée.
+          await NartyaProxy.requestDownloadPermission().catch(() => {});
+          return coreCall("cast_start", { deviceId, media });
+        },
+        async control(action, value) {
+          if (!(await coreReady())) return CORE_MISSING;
+          return coreCall("cast_control", { action, value: value ?? null });
+        },
+        async stop() {
+          if (!(await coreReady())) return CORE_MISSING;
+          return coreCall("cast_stop");
+        },
+        onDevices: (cb) => onCoreJson("castDevices", cb),
+        onStatus: (cb) => onCoreJson("castStatus", cb),
+      }
+    : null,
   hub: null,
   discord: {
     connect: async () => {},

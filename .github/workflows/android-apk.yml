@@ -1,0 +1,64 @@
+name: APK Android
+
+# APK de test (clé de debug, cœur Rust inclus), à récupérer dans les artefacts du run.
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**"]
+    paths:
+      - "android/**"
+      - "crates/**"
+      - "src/**"
+      - ".github/workflows/android-apk.yml"
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      # .env est ignoré par git : sans lui, le front part sans Supabase et l'app reste sur un écran noir.
+      - name: Config publique de l'instance
+        run: cp .env.example .env
+      - name: Install
+        run: npm ci
+      - name: Tests unitaires
+        run: npm run test:unit
+      - name: Build front
+        run: npm run build
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi
+      - uses: Swatinem/rust-cache@v2
+      - name: cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - uses: android-actions/setup-android@v3
+        with:
+          # Le paquet `tools`, défaut de l'action, n'existe plus dans les cmdline-tools récents.
+          packages: platform-tools
+      - name: Sync Capacitor
+        run: npx cap sync android
+      - uses: gradle/actions/setup-gradle@v4
+      - name: Lint, tests et APK
+        working-directory: android
+        run: ./gradlew lintDebug testDebugUnitTest assembleDebug -PnartyaCore=true --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nartya-android-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          if-no-files-found: error
+          retention-days: 14

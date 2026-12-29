@@ -7,6 +7,9 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- Téléchargements : le processeur et la Wi-Fi restent éveillés écran éteint. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- Cast : découverte mDNS de la TV, puis service vidéo maintenu écran éteint. -->
+    <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_CONNECTED_DEVICE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
 
     <application
@@ -73,6 +76,12 @@
             android:name=".proxy.DownloadForegroundService"
             android:exported="false"
             android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
+
+        <service
+            android:name=".cast.CastForegroundService"
+            android:exported="false"
+            android:foregroundServiceType="connectedDevice"
             android:stopWithTask="false" />
     </application>
 </manifest>

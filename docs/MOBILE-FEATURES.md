@@ -109,7 +109,7 @@ Une entrée à `null` ou `noop` dans `capacitor.js` = fonction absente sur Andro
 | Aperçu de l'épisode suivant au survol | 🖥️ | ❌ | Pas de survol en tactile |
 | Masquage des contrôles en pause | 🖥️ | ❌ | |
 | Upscale Anime4K | 🖥️ | ❌ | Forcé à « off » sur Android |
-| Chromecast | 🖥️ | ❌ | `platform.cast = null` |
+| Chromecast | ✅ | ⏳ | Cast du cœur Rust, bouton en haut à droite du lecteur. La vidéo se met en pause sur le téléphone et passe par lui : une notification (pause, arrêt) garde l'app active écran éteint. Même Wi-Fi que la TV. Jamais testé sur une vraie TV depuis Android. Absent sur iOS |
 | Boost audio | ✅ | ✅ | |
 | Autoskip intro/ending | ✅ | ✅ | |
 | Réglages HLS | Standard | 🟡 | Profil réseau mobile (estimation de débit initiale plus basse) |

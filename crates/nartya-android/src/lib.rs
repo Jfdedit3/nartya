@@ -14,6 +14,7 @@ use jni::{
     JNIEnv, JavaVM,
 };
 use nartya_core::{
+    cast::Cast,
     downloads::{self, Downloads},
     host::{BoxFuture, MoveChoice, MovePrompt},
     party::Party,
@@ -27,6 +28,7 @@ pub struct Core {
     pub parts: Parts,
     pub service: Option<Arc<StreamService>>,
     pub downloads: Arc<Downloads>,
+    pub cast: Arc<Cast>,
     pub host: Arc<dyn Host>,
     /// Moteur de watch party, démarré à la première entrée de la page.
     pub party: Mutex<Option<Party>>,
@@ -118,11 +120,13 @@ pub fn start_with_host(data_dir: &Path, host: Arc<dyn Host>) -> &'static Core {
                 },
             )
         });
+        let cast = Cast::new(host.clone(), service.as_ref().map(|s| s.proxy.clone()));
         Core {
             runtime,
             parts,
             service,
             downloads,
+            cast,
             host,
             party: Mutex::new(None),
         }
@@ -152,7 +156,7 @@ pub fn resolve_json(request: &str, access_token: Option<String>) -> Value {
         .block_on(async move { service.resolve(request, access_token).await })
 }
 
-/// Commandes de téléchargement, mêmes noms et mêmes arguments que les commandes Tauri.
+/// Téléchargements, watch party et Cast : mêmes noms et mêmes arguments que les commandes Tauri.
 pub fn call(command: &str, args: &str) -> Value {
     let Some(core) = CORE.get() else {
         return json!({ "success": false, "error": "Cœur non démarré" });
@@ -186,6 +190,27 @@ pub fn call(command: &str, args: &str) -> Value {
                 .as_ref()
                 .and_then(|s| s.proxy.local_url(&id, rel));
             json!({ "url": url })
+        }
+        "cast_discover" => {
+            let _guard = core.runtime.enter();
+            json!({ "devices": core.cast.discover() })
+        }
+        "cast_add_host" => core
+            .runtime
+            .block_on(core.cast.add_host(args["ip"].as_str().unwrap_or(""))),
+        "cast_diagnostics" => core.runtime.block_on(core.cast.diagnostics()),
+        "cast_start" => core.runtime.block_on(core.cast.start(
+            args["deviceId"].as_str().unwrap_or(""),
+            args["media"].clone(),
+        )),
+        "cast_control" => core.runtime.block_on(
+            core.cast
+                .control(args["action"].as_str().unwrap_or(""), &args["value"]),
+        ),
+        "cast_stop" => {
+            core.runtime
+                .block_on(core.cast.end_session("stop", json!({})));
+            json!({ "success": true })
         }
         "party_input" => {
             let Ok(mut party) = core.party.lock() else {

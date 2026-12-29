@@ -32,6 +32,9 @@ const REQUERY_EVERY: Duration = Duration::from_secs(10);
 /// L'appareil ne diffuse pas l'avancée : on sonde.
 const STATUS_POLL: Duration = Duration::from_secs(1);
 
+/// Nom de l'appareil qui caste, dans les messages d'erreur.
+const THIS_DEVICE: &str = if cfg!(target_os = "android") { "ce téléphone" } else { "ce PC" };
+
 struct Session {
     id: u64,
     client: Arc<Client>,
@@ -447,7 +450,7 @@ impl Cast {
     /// `mediaFailed` : la TV a récupéré la vidéo sans savoir la lire, une autre source peut passer.
     async fn explain_failure(&self, failure: &Failure, device: &Device, started: Instant) -> Value {
         match failure.stage {
-            "connect" => json!({ "error": "L'appareil ne répond pas. Vérifie qu'il est allumé et sur le même réseau que ce PC." }),
+            "connect" => json!({ "error": format!("L'appareil ne répond pas. Vérifie qu'il est allumé et sur le même réseau que {THIS_DEVICE}.") }),
             "launch" => json!({ "error": "L'appareil a refusé de lancer la lecture. Réessaie dans quelques secondes." }),
             _ => {
                 let reached = self
@@ -460,6 +463,8 @@ impl Cast {
                 }
                 if firewall::status().await.is_some_and(|f| f.explains_unreachable()) {
                     json!({ "error": "Le pare-feu Windows empêche la TV de récupérer la vidéo sur ce PC. Autorise Nartya dans « Pare-feu Windows Defender › Autoriser une application », ou passe ce réseau en « Privé »." })
+                } else if cfg!(target_os = "android") {
+                    json!({ "error": "La TV n'arrive pas à récupérer la vidéo sur ce téléphone. Vérifie qu'ils sont sur la même Wi-Fi, et coupe ton VPN s'il est actif." })
                 } else {
                     json!({ "error": "La TV n'arrive pas à récupérer la vidéo sur ce PC. Vérifie ton pare-feu, et coupe ton VPN s'il est actif." })
                 }

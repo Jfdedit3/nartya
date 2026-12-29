@@ -13,6 +13,8 @@ pub struct LanInterface {
 const VIRTUAL_PREFIXES: &[&str] = &[
     "vethernet", "docker", "br-", "veth", "vmware", "virtualbox", "utun", "tun", "tap", "wsl",
     "zerotier", "tailscale", "nordlynx", "radmin", "hamachi",
+    // Données mobiles (Android) : la TV n'y est jamais.
+    "rmnet", "ccmni", "v4-", "dummy",
 ];
 
 fn is_virtual_name(name: &str) -> bool {
@@ -104,6 +106,8 @@ mod tests {
     fn cartes_virtuelles_reconnues() {
         assert!(is_virtual_name("vEthernet (WSL)"));
         assert!(is_virtual_name("Tailscale"));
+        assert!(is_virtual_name("rmnet_data0"));
+        assert!(!is_virtual_name("wlan0"));
         assert!(!is_virtual_name("Wi-Fi"));
         assert!(!is_virtual_name("Ethernet"));
     }

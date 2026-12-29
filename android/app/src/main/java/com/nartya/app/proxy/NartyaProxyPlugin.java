@@ -15,6 +15,8 @@ import com.getcapacitor.annotation.CapacitorPlugin;
 import com.getcapacitor.annotation.Permission;
 import com.getcapacitor.annotation.PermissionCallback;
 
+import com.nartya.app.cast.CastForegroundService;
+import com.nartya.app.cast.CastMulticastLock;
 import com.nartya.app.core.NartyaCore;
 
 import org.json.JSONArray;
@@ -100,17 +102,25 @@ public class NartyaProxyPlugin extends Plugin {
         });
     }
 
-    /** Commandes de téléchargement du cœur : { command, args }. */
+    /** Commandes du cœur (téléchargements, watch party, Cast) : { command, args }. */
     @PluginMethod
     public void coreCall(PluginCall call) {
         String command = call.getString("command", "");
         JSObject args = call.getObject("args", new JSObject());
+        Context context = getContext().getApplicationContext();
+        boolean castStart = "cast_start".equals(command);
+        if ("cast_discover".equals(command)) CastMulticastLock.hold(context);
+        // Dès maintenant : l'app est au premier plan, et la TV peut mettre 30 s à charger.
+        if (castStart) CastForegroundService.start(context, args.optJSONObject("media"));
         CORE_EXECUTOR.execute(() -> {
+            JSObject result;
             try {
-                call.resolve(new JSObject(NartyaCore.nativeCall(command, args.toString())));
+                result = new JSObject(NartyaCore.nativeCall(command, args.toString()));
             } catch (Throwable e) {
-                call.resolve(failure(e));
+                result = failure(e);
             }
+            if (castStart && !result.optBoolean("success", false)) CastForegroundService.stop(context);
+            call.resolve(result);
         });
     }
 
@@ -163,6 +173,16 @@ public class NartyaProxyPlugin extends Plugin {
                 plugin.notifyListeners("party:state".equals(event) ? "partyState" : "partyEffect",
                         new JSObject().put("json", payloadJson));
             }
+            return;
+        }
+        if ("cast:devices".equals(event) || "cast:status".equals(event)) {
+            boolean status = "cast:status".equals(event);
+            NartyaProxyPlugin plugin = activePlugin;
+            if (plugin != null) {
+                plugin.notifyListeners(status ? "castStatus" : "castDevices",
+                        new JSObject().put("json", payloadJson));
+            }
+            if (status && appContext != null) CastForegroundService.onStatus(appContext, payloadJson);
             return;
         }
         if (!"downloads:progress".equals(event)) return;

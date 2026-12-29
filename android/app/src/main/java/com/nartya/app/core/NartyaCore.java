@@ -11,7 +11,7 @@ public final class NartyaCore {
 
     private NartyaCore() {}
 
-    /** Reçoit les événements du cœur (« downloads:progress »), depuis un fil du cœur. */
+    /** Reçoit les événements du cœur (« downloads:progress », « cast:status », …), depuis un fil du cœur. */
     public interface Listener {
         void onEvent(String event, String payloadJson);
     }
@@ -22,6 +22,6 @@ public final class NartyaCore {
     /** Résout un flux : requête JSON {"token","forceRefresh","mode"} ; jeton d'accès de session ou "". */
     public static native String nativeResolve(String requestJson, String accessToken);
 
-    /** Commandes de téléchargement (« downloads_list », « downloads_start », …), arguments en JSON. */
+    /** Commandes du cœur (« downloads_list », « cast_start », …), arguments en JSON. */
     public static native String nativeCall(String command, String argsJson);
 }

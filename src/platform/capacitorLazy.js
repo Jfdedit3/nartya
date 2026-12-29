@@ -52,17 +52,21 @@ const downloadListener = (key) => (...args) => {
   };
 };
 
-function partyListener(key, args) {
+/** Écouteur d'un module natif (`party`, `cast`). */
+function moduleListener(module, key, args) {
   let unsubscribe = null;
   let cancelled = false;
   implementation().then((platform) => {
-    if (!cancelled) unsubscribe = platform.party[key](...args);
+    if (!cancelled) unsubscribe = platform[module][key](...args);
   });
   return () => {
     cancelled = true;
     unsubscribe?.();
   };
 }
+
+const castCall = (key) => (...args) =>
+  implementation().then((platform) => platform.cast[key](...args));
 
 export const capacitorLazyPlatform = definePlatform({
   name: `capacitor-${nativeOs}`,
@@ -90,11 +94,23 @@ export const capacitorLazyPlatform = definePlatform({
     nativeOs === "android"
       ? {
           input: (...args) => implementation().then((platform) => platform.party.input(...args)),
-          onState: (...args) => partyListener("onState", args),
-          onEffect: (...args) => partyListener("onEffect", args),
+          onState: (...args) => moduleListener("party", "onState", args),
+          onEffect: (...args) => moduleListener("party", "onEffect", args),
         }
       : null,
-  cast: null,
+  cast:
+    nativeOs === "android"
+      ? {
+          discover: castCall("discover"),
+          addHost: castCall("addHost"),
+          diagnostics: castCall("diagnostics"),
+          start: castCall("start"),
+          control: castCall("control"),
+          stop: castCall("stop"),
+          onDevices: (...args) => moduleListener("cast", "onDevices", args),
+          onStatus: (...args) => moduleListener("cast", "onStatus", args),
+        }
+      : null,
   hub: null,
   discord: {
     connect: async () => {},

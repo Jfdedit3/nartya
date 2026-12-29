@@ -37,4 +37,9 @@ test("le bureau déclare ses modules natifs, le mobile et le web non", () => {
   assert.equal(capacitorLazyPlatform.session, null);
   // Android porte le moteur de watch party du cœur Rust.
   assert.equal(typeof capacitorLazyPlatform.party?.input, "function");
+  // Et le Cast, avec les mêmes fonctions que la coque de bureau.
+  assert.deepEqual(
+    Object.keys(capacitorLazyPlatform.cast).sort(),
+    Object.keys(tauriPlatform.cast).sort(),
+  );
 });

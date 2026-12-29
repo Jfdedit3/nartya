@@ -325,7 +325,8 @@
   transition: opacity 0.25s ease;
 }
 .art-video-player.art-hover .art-back-btn,
-.art-video-player.art-control-show .art-back-btn {
+.art-video-player.art-control-show .art-back-btn,
+.art-back-btn.is-open {
   opacity: 1;
   pointer-events: auto;
 }
