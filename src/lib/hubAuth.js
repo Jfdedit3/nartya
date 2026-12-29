@@ -5,7 +5,8 @@ import { SITE_URL } from "@/config/instance";
 
 export const HUB_DOWNLOAD_URL = `${SITE_URL}/`;
 
-export const authOwnedByHub = () => platform.isDesktop;
+/** Liaison Hub coupée : l'app gère sa propre session, connexion locale. */
+export const authOwnedByHub = () => false;
 
 /** `method === "website"` : hub introuvable, à traiter comme un échec par qui comptait sur lui. */
 export async function openHub(hubPresent = true) {

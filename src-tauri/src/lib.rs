@@ -1,4 +1,4 @@
-mod captcha;
+﻿mod captcha;
 mod commands;
 mod deep_link;
 mod host;
@@ -7,7 +7,7 @@ mod party_hub;
 mod state;
 mod window;
 
-// Le cœur est partagé avec les autres coques ; les modules de la coque l'atteignent par ces chemins.
+// Le cÅ“ur est partagÃ© avec les autres coques ; les modules de la coque l'atteignent par ces chemins.
 pub use nartya_core::{
     cast, config, discord, downloads, hub, oauth, party, session, stream, system, url_guard,
 };
@@ -19,10 +19,10 @@ use tauri_plugin_deep_link::DeepLinkExt;
 
 use session::SharedSession;
 
-/// `None` si le proxy local n'a pas pu démarrer.
+/// `None` si le proxy local n'a pas pu dÃ©marrer.
 pub struct StreamSlot(pub Option<Arc<stream::StreamService>>);
 
-/// Hors ligne sans session : on montre directement l'app (téléchargements) plutôt que d'attendre
+/// Hors ligne sans session : on montre directement l'app (tÃ©lÃ©chargements) plutÃ´t que d'attendre
 /// une connexion dans le Hub.
 fn is_online() -> bool {
     netdev::get_default_interface().is_ok()
@@ -30,8 +30,8 @@ fn is_online() -> bool {
 
 pub fn run() {
     tauri::Builder::default()
-        // Premier plugin : une seconde instance ne fait que passer la main à la première. Avec la
-        // feature `deep-link`, le lien reçu est relayé à `on_open_url`.
+        // Premier plugin : une seconde instance ne fait que passer la main Ã  la premiÃ¨re. Avec la
+        // feature `deep-link`, le lien reÃ§u est relayÃ© Ã  `on_open_url`.
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
             window::focus_main(app);
         }))
@@ -96,7 +96,7 @@ pub fn run() {
         .setup(|app| {
             let handle = app.handle().clone();
 
-            // En dev, ne pas voler `nartya://` à l'app installée.
+            // En dev, ne pas voler `nartya://` Ã  l'app installÃ©e.
             #[cfg(any(windows, target_os = "linux"))]
             if !cfg!(debug_assertions) || std::env::var("NARTYA_REGISTER_SCHEME").is_ok() {
                 let _ = app.deep_link().register_all();
@@ -106,41 +106,29 @@ pub fn run() {
             let session = Arc::new(SharedSession::init(&app.path().config_dir()?));
             app.manage(session.clone());
 
-            // Connexion ou déconnexion depuis le Hub ou une autre app Nartya.
+            // Connexion ou dÃ©connexion depuis le Hub ou une autre app Nartya.
             let notify = handle.clone();
             session.watch(move |value| {
                 let _ = notify.emit_to("main", "session:changed", value);
             });
 
-            // Sans session, le Hub s'ouvre d'abord et la fenêtre attend la connexion, plutôt qu'un
-            // écran « va dans le Hub » sous le Hub.
-            let has_session = session.get("nartya-auth").is_some();
-            let offline_at_boot = !has_session && !is_online();
-            let mut deferred = false;
-            if !hub::is_managed() && !offline_at_boot {
-                if has_session {
-                    let s = session.clone();
-                    std::thread::spawn(move || hub::ensure_running(&s));
-                } else if hub::resolve_exe(&session).is_some() {
-                    deferred = true;
-                    hub::launch(&session, hub::Mode::Visible);
-                }
-            }
-            handle.state::<state::AppState>().set_defer_reveal(deferred);
+            // Liaison Hub coupée : pas de lancement du Hub au boot, pas de fenêtre différée.
+            let deferred = false;
+            handle.state::<state::AppState>().set_defer_reveal(false);
 
-            // Même canal que le deep-link.
+            // MÃªme canal que le deep-link.
             let on_callback_app = handle.clone();
             let on_callback: oauth::OnCallback =
                 Arc::new(move |url| deep_link::handle(&on_callback_app, url));
             if let Some(port) = tauri::async_runtime::block_on(oauth::start(on_callback)) {
                 handle.state::<state::AppState>().set_auth_port(port);
             }
-            // Même dossier de données qu'Electron (`%APPDATA%\nartya`) : les téléchargements
-            // faits avec l'une ou l'autre coque restent dans la même bibliothèque.
+            // MÃªme dossier de donnÃ©es qu'Electron (`%APPDATA%\nartya`) : les tÃ©lÃ©chargements
+            // faits avec l'une ou l'autre coque restent dans la mÃªme bibliothÃ¨que.
             let data_dir = app.path().config_dir()?.join("nartya");
             let (doc, default_root, root) = downloads::open_root(&data_dir);
             let (parts, service) = tauri::async_runtime::block_on(stream::start(root.clone()));
-            // Le cœur lance des tâches Tokio : les constructeurs s'exécutent dans le runtime de Tauri.
+            // Le cÅ“ur lance des tÃ¢ches Tokio : les constructeurs s'exÃ©cutent dans le runtime de Tauri.
             let host: Arc<dyn nartya_core::Host> = Arc::new(host::TauriHost(handle.clone()));
             let proxy = service.as_ref().map(|s| s.proxy.clone());
             app.manage(tauri::async_runtime::block_on(async {
@@ -181,9 +169,9 @@ pub fn run() {
             Ok(())
         })
         .build(tauri::generate_context!())
-        .expect("échec du démarrage de Nartya")
+        .expect("Ã©chec du dÃ©marrage de Nartya")
         .run(|app, event| {
-            // L'index des téléchargements est écrit en différé.
+            // L'index des tÃ©lÃ©chargements est Ã©crit en diffÃ©rÃ©.
             if let tauri::RunEvent::Exit = event {
                 if let Some(downloads) = app.try_state::<Arc<downloads::Downloads>>() {
                     downloads.flush();
