@@ -1,0 +1,115 @@
+name: Build Anime
+
+# Édition « anime » : bypass de bannissement (ID machine factice + UI qui ne
+# bloque plus) et flag VITE_NARTYA_EDITION=anime, pour Windows (Tauri) et
+# Android (Capacitor). Lancé à la main, ou sur push du tag anime-v*.
+
+on:
+  workflow_dispatch:
+  push:
+    tags: ["anime-v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: Windows (Tauri, anime)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      # .env est ignoré par git : sans lui, le front part sans Supabase et l'app reste sur un écran noir.
+      - name: Config publique de l'instance
+        shell: bash
+        run: cp .env.example .env
+      - name: Install
+        run: npm ci
+      - name: Build front (édition anime)
+        env:
+          VITE_NARTYA_EDITION: anime
+        run: npm run build
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Installeur Windows (NSIS, anime)
+        run: npm run tauri:bundle
+      - name: Renommer l'installeur anime
+        shell: bash
+        run: |
+          for f in release/tauri/Nartya-*-win.exe; do
+            mv "$f" "${f%-win.exe}-anime-win.exe"
+            mv "$f.sha256" "${f%-win.exe}-anime-win.exe.sha256"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nartya-anime-windows
+          path: release/tauri/
+          retention-days: 30
+
+  android:
+    name: Android (Capacitor, anime)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      # .env est ignoré par git : sans lui, le front part sans Supabase et l'app reste sur un écran noir.
+      - name: Config publique de l'instance
+        shell: bash
+        run: cp .env.example .env
+      - name: Install
+        run: npm ci
+      - name: Build front (édition anime)
+        env:
+          VITE_NARTYA_EDITION: anime
+        run: npm run build
+      - uses: android-actions/setup-android@v3
+        with:
+          # Le paquet `tools`, défaut de l'action, n'existe plus dans les cmdline-tools récents.
+          packages: platform-tools
+      - name: Sync Capacitor
+        run: npx cap sync android
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android, armv7-linux-androideabi
+      - name: cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+      - name: APK debug (anime)
+        working-directory: android
+        run: ./gradlew assembleDebug --console=plain
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nartya-anime-android-debug
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+      # Release signée uniquement si le keystore est fourni en secret.
+      - name: APK release (anime)
+        if: ${{ vars.ANDROID_KEYSTORE_B64 != '' }}
+        working-directory: android
+        env:
+          ANDROID_KEYSTORE_B64: ${{ vars.ANDROID_KEYSTORE_B64 }}
+          KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          KEY_ALIAS: ${{ vars.ANDROID_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          echo "$ANDROID_KEYSTORE_B64" | base64 -d > "$GITHUB_WORKSPACE/android/release.keystore"
+          printf 'storeFile=release.keystore\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' \
+            "$KEYSTORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > "$GITHUB_WORKSPACE/android/keystore.properties"
+          ./gradlew assembleRelease --console=plain
+      - uses: actions/upload-artifact@v4
+        if: ${{ vars.ANDROID_KEYSTORE_B64 != '' }}
+        with:
+          name: nartya-anime-android-release
+          path: android/app/build/outputs/apk/release/app-release.apk
+          retention-days: 30

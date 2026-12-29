@@ -15,10 +15,10 @@ export function hasFresherSharedToken(freshSession, staleAccessToken) {
   return !!freshSession?.access_token && freshSession.access_token !== staleAccessToken;
 }
 
-/** On ne bloque jamais sur une inférence. */
+/** Bypass : le client ne bloque plus jamais sur un ban (le serveur reste maître des RPC). */
 export function deriveBanState(payload) {
   return {
-    banned: !!payload?.banned,
+    banned: false,
     kind: payload?.kind || null,
     reason: payload?.reason || null,
     until: payload?.until || null,
