@@ -1,0 +1,115 @@
+// Proxy local anime-sama.tv -> JSON
+// Usage : node proxy/server.cjs   (port PROXY_PORT, defaut 8787)
+const http = require("node:http");
+
+const PORT = Number(process.env.PROXY_PORT || 8787);
+const UA = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+const BASE = "https://anime-sama.tv";
+
+async function fetchHtml(path) {
+  const res = await fetch(BASE + path, {
+    redirect: "follow",
+    headers: { "User-Agent": UA, Accept: "text/html,application/xhtml+xml", "Accept-Language": "fr-FR,fr;q=0.9" },
+  });
+  if (!res.ok) throw new Error(`anime-sama ${path} -> ${res.status}`);
+  return res.text();
+}
+
+const unesc = (s) => String(s || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#039;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ").trim();
+const strip = (s) => unesc(String(s || "").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
+
+function parseCatalogue(html, q, page, limit) {
+  const items = [];
+  const seen = new Set();
+  const re = /<div[^>]*class="[^"]*as-carte[^"]*"[^>]*data-url="\/catalogue\/([a-z0-9-]+)\/"[^>]*>/gi;
+  let m;
+  while ((m = re.exec(html))) {
+    const slug = m[1];
+    if (seen.has(slug) || slug === "catalogue") continue;
+    seen.add(slug);
+    const tag = m[0];
+    const nom = unesc((tag.match(/data-nom="([^"]*)"/i) || [])[1] || slug.replace(/-/g, " "));
+    const cover = (tag.match(/data-img="([^"]+)"/i) || [])[1] || "";
+    // la carte suivante porte l'image thumb ; on garde data-img (originale) si dispo
+    const end = Math.min(html.length, m.index + 1200);
+    const thumb = (html.slice(m.index, end).match(/<img[^>]*src="(https:\/\/cdn\.jsdelivr\.net\/[^"]+)"/i) || [])[1] || cover;
+    items.push({ slug, title: nom, cover: thumb || cover });
+  }
+  const start = (page - 1) * limit;
+  return { total: items.length, page, items: items.slice(start, start + limit) };
+}
+
+async function anime(slug) {
+  const html = await fetchHtml(`/catalogue/${slug}/`);
+  const banner = (html.match(/<img[^>]*id="imgOeuvre"[^>]*src="([^"]+)"/i) || [])[1]
+    || (html.match(/<meta[^>]*property="og:image"[^>]*content="([^"]+)"/i) || [])[1] || "";
+  const title = unesc((html.match(/<title>([^<]+)<\/title>/i) || [])[1] || slug.replace(/-/g, " "))
+    .replace(/\s*\|\s*Anime-Sama.*$/i, "").trim() || slug.replace(/-/g, " ");
+  const synopsis = strip((html.match(/id="synopsis"[^>]*>([\s\S]*?)<\/div>/i) || [])[1] || "")
+    || strip((html.match(/class="[^"]*synopsis[^"]*"[^>]*>([\s\S]*?)<\/div>/i) || [])[1] || "");
+  const seasons = [];
+  const seen = new Set();
+  for (const m of html.matchAll(/panneauAnime\(\s*"([^"]+)"\s*,\s*"((?:saison\d+)\/(?:vostfr|vf))"\s*\)/g)) {
+    if (m[1] === "nom") continue; // exemple dans un commentaire du template
+    const key = m[2];
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const [saison, lang] = m[2].split("/");
+    seasons.push({ name: m[1], saison, lang, path: `/catalogue/${slug}/${saison}/${lang}/` });
+  }
+  return { slug, title, cover: banner, synopsis, seasons };
+}
+
+async function season(slug, saison, lang) {
+  const html = await fetchHtml(`/catalogue/${slug}/${saison}/${lang}/`);
+  const eps = {};
+  for (const m of html.matchAll(/var (eps\d+) = (\[[\s\S]*?\]);/g)) {
+    try { eps[m[1]] = JSON.parse(m[2]); } catch {}
+  }
+  let epsMeta = {};
+  try { epsMeta = JSON.parse((html.match(/var epsMeta = (\{[\s\S]*?\});/) || [])[1] || "{}"); } catch {}
+  let lecteursInfos = {};
+  try { lecteursInfos = JSON.parse((html.match(/var lecteursInfos = (\{[\s\S]*?\});/) || [])[1] || "{}"); } catch {}
+  const epsJeton = (html.match(/var epsJeton = "([^"]+)"/) || [])[1] || "";
+  const arrays = Object.entries(eps).sort((a, b) => Number(a[0].slice(3)) - Number(b[0].slice(3)));
+  const count = Math.max(0, ...arrays.map(([, arr]) => arr.length));
+  const episodes = Array.from({ length: count }, (_, i) => ({
+    number: i + 1,
+    players: arrays.map(([key, arr], pi) => {
+      const url = arr[i];
+      if (!url) return null;
+      const id = url.startsWith("lien:") ? url.slice(5) : null;
+      const host = id ? epsMeta[id]?.[0] : null;
+      const name = (host && lecteursInfos[host]?.nom) || host || `Lecteur ${pi + 1}`;
+      return { player: name, host, url, id, index: pi + 1 };
+    }).filter(Boolean),
+  }));
+  return { slug, saison, lang, epsJeton, episodes };
+}
+
+async function lien(j, l) {
+  const res = await fetch(`${BASE}/api/lien.php?j=${encodeURIComponent(j)}&l=${encodeURIComponent(l)}`, { headers: { "User-Agent": UA } });
+  return res.json();
+}
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, `http://localhost:${PORT}`);
+  res.setHeader("Access-Control-Allow-Origin", "*");
+  res.setHeader("Content-Type", "application/json; charset=utf-8");
+  try {
+    if (url.pathname === "/api/health") return res.end(JSON.stringify({ ok: true, source: BASE }));
+    if (url.pathname === "/api/catalogue") {
+      const html = await fetchHtml(url.searchParams.get("q") ? `/recherche/${encodeURIComponent(url.searchParams.get("q"))}/` : "/catalogue/");
+      return res.end(JSON.stringify(parseCatalogue(html, url.searchParams.get("q") || "", Number(url.searchParams.get("page") || 1), Number(url.searchParams.get("limit") || 60))));
+    }
+    const a = url.pathname.match(/^\/api\/anime\/([\w-]+)\/$/);
+    if (a) return res.end(JSON.stringify(await anime(a[1])));
+    const s = url.pathname.match(/^\/api\/anime\/([\w-]+)\/(saison\d+)\/(vostfr|vf)\/?$/);
+    if (s) return res.end(JSON.stringify(await season(s[1], s[2], s[3])));
+    if (url.pathname === "/api/lien") return res.end(JSON.stringify(await lien(url.searchParams.get("j") || "", url.searchParams.get("l") || "")));
+    res.statusCode = 404; res.end(JSON.stringify({ error: "not found" }));
+  } catch (e) {
+    res.statusCode = 502; res.end(JSON.stringify({ error: String(e.message || e) }));
+  }
+});
+server.listen(PORT, () => console.log(`proxy anime-sama -> http://localhost:${PORT}`));

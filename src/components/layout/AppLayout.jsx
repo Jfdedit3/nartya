@@ -1,39 +1,28 @@
-import { useRef, useState } from "react";
-import { Outlet } from "react-router-dom";
-import Sidebar from "./Sidebar";
-import MobileNavigation from "./MobileNavigation";
-import TopBar from "./TopBar";
-import ScrollToTopButton from "./ScrollToTopButton";
-import ReleaseNotifier from "@/components/ReleaseNotifier";
-import { useScrollRestoration } from "@/hooks/useScrollRestoration";
-import { useInstantBackNavigation } from "@/hooks/useInstantBackNavigation";
-import AppBackdrop from "./AppBackdrop";
-
-const DEFAULT_GLOW = "radial-gradient(80% 50% at 80% -10%, rgb(var(--primary) / 0.14), transparent 60%)";
+import { Outlet, Link, useLocation } from "react-router-dom";
 
 export default function AppLayout() {
-  const [scrolled, setScrolled] = useState(false);
-  const mainRef = useRef(null);
-  useScrollRestoration(mainRef);
-  useInstantBackNavigation();
-
+  const { pathname } = useLocation();
+  const active = pathname === "/" || pathname === "";
   return (
-    <div className="flex h-full w-full overflow-hidden bg-bg">
-      <AppBackdrop defaultGlow={DEFAULT_GLOW} />
-      <Sidebar />
-      <MobileNavigation />
-      <ReleaseNotifier />
-      <main
-        ref={mainRef}
-        onScroll={(e) => setScrolled(e.currentTarget.scrollTop > 40)}
-        className="relative z-10 flex-1 overflow-x-hidden overflow-y-auto pb-[calc(3.5rem+var(--safe-bottom))] md:pb-0"
-      >
-        <TopBar scrolled={scrolled} />
-        {/* Remonte sous la TopBar transparente. */}
-        <div className="-mt-16">
-          <Outlet />
-        </div>
-        <ScrollToTopButton scrollContainerRef={mainRef} />
+    <div className="flex h-full w-full overflow-hidden bg-bg text-fg">
+      <aside className="hidden w-60 shrink-0 flex-col border-r border-border bg-surface p-4 md:flex">
+        <Link to="/" className="mb-8 flex items-center gap-2 px-2 text-xl font-black tracking-wide">
+          <span className="text-primary">N</span> Nartya
+          <span className="ml-auto rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-bold uppercase text-primary">proxy</span>
+        </Link>
+        <nav className="flex flex-col gap-1 text-sm">
+          <Link
+            to="/"
+            className={`rounded-lg px-3 py-2 font-semibold ${active ? "bg-primary/15 text-primary" : "text-muted hover:bg-white/5 hover:text-fg"}`}
+          >
+            Catalogue
+          </Link>
+          <span className="px-3 py-2 text-muted">Source : anime-sama.tv (proxy local :8787)</span>
+        </nav>
+        <p className="mt-auto px-2 text-xs text-muted">Démarre le proxy : <code>node proxy/server.cjs</code></p>
+      </aside>
+      <main className="relative z-10 flex-1 overflow-y-auto">
+        <Outlet />
       </main>
     </div>
   );
