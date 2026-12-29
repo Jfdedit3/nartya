@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use mdns_sd::{ServiceDaemon, ServiceEvent};
+use mdns_sd::{Receiver, ServiceDaemon, ServiceEvent};
 use regex::Regex;
 use serde_json::{json, Value};
 
@@ -33,6 +33,16 @@ impl Device {
 
 pub type Devices = Arc<Mutex<HashMap<String, Device>>>;
 
+/// Liste montrée à la page : une adresse ajoutée à la main s'efface devant l'appareil découvert.
+pub fn public_list(devices: &Devices) -> Value {
+    let map = devices.lock().unwrap();
+    let found = |host| map.values().any(|d| !d.manual && d.host == host);
+    map.values()
+        .filter(|d| !d.manual || !found(d.host))
+        .map(Device::to_json)
+        .collect()
+}
+
 /// « Chromecast-Ultra-3f2a…c91 » → « Chromecast Ultra » quand le TXT `fn` manque.
 pub fn pretty_instance(instance: &str) -> String {
     let hash = Regex::new(r"(?i)-[0-9a-f]{16,}$").unwrap();
@@ -57,79 +67,94 @@ fn pick_address(candidates: impl IntoIterator<Item = Ipv4Addr>) -> Option<Ipv4Ad
 
 pub struct Discovery {
     daemon: ServiceDaemon,
+    devices: Devices,
+    on_change: Arc<dyn Fn() + Send + Sync>,
 }
 
 impl Discovery {
-    /// `on_change` reçoit la liste publique à chaque modification.
+    /// `on_change` est appelé à chaque modification de la liste.
     pub fn start(
         devices: Devices,
         on_change: impl Fn() + Send + Sync + 'static,
     ) -> Result<Self, String> {
-        let daemon = ServiceDaemon::new().map_err(|e| e.to_string())?;
-        let receiver = daemon.browse(SERVICE).map_err(|e| e.to_string())?;
-        std::thread::spawn(move || {
-            while let Ok(event) = receiver.recv() {
-                match event {
-                    ServiceEvent::ServiceResolved(info) => {
-                        if std::env::var_os("NARTYA_CAST_DEBUG").is_some() {
-                            eprintln!("[cast] {:?}", info);
-                        }
-                        let Some(host) = pick_address(info.get_addresses_v4()) else {
-                            continue;
-                        };
-                        let key = info.get_fullname().to_lowercase();
-                        let label = info
-                            .get_fullname()
-                            .strip_suffix(&format!(".{SERVICE}"))
-                            .unwrap_or(info.get_fullname());
-                        let name = info
-                            .get_property_val_str("fn")
-                            .filter(|n| !n.is_empty())
-                            .map(str::to_string)
-                            .or_else(|| Some(pretty_instance(label)).filter(|n| !n.is_empty()))
-                            .unwrap_or_else(|| host.to_string());
-                        let device = Device {
-                            id: key.clone(),
-                            name,
-                            host,
-                            port: info.get_port(),
-                            manual: false,
-                        };
-                        let changed = {
-                            let mut map = devices.lock().unwrap();
-                            let changed = !map.get(&key).is_some_and(|d| {
-                                d.name == device.name && d.host == device.host && d.port == device.port
-                            });
-                            map.insert(key, device);
-                            changed
-                        };
-                        if changed {
-                            on_change();
-                        }
-                    }
-                    ServiceEvent::ServiceRemoved(_, fullname) => {
-                        let removed = {
-                            let mut map = devices.lock().unwrap();
-                            match map.get(&fullname.to_lowercase()) {
-                                Some(d) if !d.manual => map.remove(&fullname.to_lowercase()).is_some(),
-                                _ => false,
-                            }
-                        };
-                        if removed {
-                            on_change();
-                        }
-                    }
-                    _ => {}
-                }
-            }
-        });
-        Ok(Self { daemon })
+        let discovery = Self {
+            daemon: ServiceDaemon::new().map_err(|e| e.to_string())?,
+            devices,
+            on_change: Arc::new(on_change),
+        };
+        discovery.browse()?;
+        Ok(discovery)
     }
 
     /// Redemande les appareils (un paquet multicast se perd facilement).
     pub fn rebrowse(&self) {
-        let _ = self.daemon.stop_browse(SERVICE);
-        let _ = self.daemon.browse(SERVICE);
+        let _ = self.browse();
+    }
+
+    /// Un nouveau `browse` remplace le canal du précédent, dont le fil se termine : il faut lire le
+    /// nouveau, sinon plus aucun appareil ne remonte. Pas de `stop_browse`, qui vide le cache.
+    fn browse(&self) -> Result<(), String> {
+        let receiver = self.daemon.browse(SERVICE).map_err(|e| e.to_string())?;
+        let (devices, on_change) = (self.devices.clone(), self.on_change.clone());
+        std::thread::spawn(move || listen(receiver, devices, &*on_change));
+        Ok(())
+    }
+}
+
+fn listen(receiver: Receiver<ServiceEvent>, devices: Devices, on_change: &(dyn Fn() + Send + Sync)) {
+    while let Ok(event) = receiver.recv() {
+        match event {
+            ServiceEvent::ServiceResolved(info) => {
+                if std::env::var_os("NARTYA_CAST_DEBUG").is_some() {
+                    eprintln!("[cast] {:?}", info);
+                }
+                let Some(host) = pick_address(info.get_addresses_v4()) else {
+                    continue;
+                };
+                let key = info.get_fullname().to_lowercase();
+                let label = info
+                    .get_fullname()
+                    .strip_suffix(&format!(".{SERVICE}"))
+                    .unwrap_or(info.get_fullname());
+                let name = info
+                    .get_property_val_str("fn")
+                    .filter(|n| !n.is_empty())
+                    .map(str::to_string)
+                    .or_else(|| Some(pretty_instance(label)).filter(|n| !n.is_empty()))
+                    .unwrap_or_else(|| host.to_string());
+                let device = Device {
+                    id: key.clone(),
+                    name,
+                    host,
+                    port: info.get_port(),
+                    manual: false,
+                };
+                let changed = {
+                    let mut map = devices.lock().unwrap();
+                    let changed = !map.get(&key).is_some_and(|d| {
+                        d.name == device.name && d.host == device.host && d.port == device.port
+                    });
+                    map.insert(key, device);
+                    changed
+                };
+                if changed {
+                    on_change();
+                }
+            }
+            ServiceEvent::ServiceRemoved(_, fullname) => {
+                let removed = {
+                    let mut map = devices.lock().unwrap();
+                    match map.get(&fullname.to_lowercase()) {
+                        Some(d) if !d.manual => map.remove(&fullname.to_lowercase()).is_some(),
+                        _ => false,
+                    }
+                };
+                if removed {
+                    on_change();
+                }
+            }
+            _ => {}
+        }
     }
 }
 
@@ -158,6 +183,25 @@ mod tests {
         let ips = [Ipv4Addr::new(8, 8, 8, 8), Ipv4Addr::new(192, 168, 1, 20)];
         assert_eq!(pick_address(ips), Some(Ipv4Addr::new(192, 168, 1, 20)));
         assert_eq!(pick_address([Ipv4Addr::new(8, 8, 8, 8)]), None);
+    }
+
+    #[test]
+    fn ajout_manuel_efface_par_la_decouverte() {
+        let device = |id: &str, last: u8, manual| Device {
+            id: id.into(),
+            name: id.into(),
+            host: Ipv4Addr::new(192, 168, 1, last),
+            port: DEFAULT_PORT,
+            manual,
+        };
+        let devices = Devices::default();
+        for d in [device("a", 20, true), device("b", 20, false), device("c", 21, true)] {
+            devices.lock().unwrap().insert(d.id.clone(), d);
+        }
+        let list = public_list(&devices);
+        let mut ids: Vec<_> = list.as_array().unwrap().iter().map(|d| d["id"].as_str().unwrap()).collect();
+        ids.sort();
+        assert_eq!(ids, ["b", "c"]);
     }
 
     /// À lancer à la main sur un réseau avec un appareil Cast :

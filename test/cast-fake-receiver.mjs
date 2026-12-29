@@ -105,9 +105,14 @@ function findOpenssl() {
 }
 
 const certDir = fs.mkdtempSync(path.join(os.tmpdir(), "fake-cast-"));
-execFileSync(findOpenssl(), [
-  "req", "-x509", "-newkey", "rsa:2048", "-nodes", "-days", "1", "-subj", "/CN=fake-cast",
-  "-keyout", path.join(certDir, "key.pem"), "-out", path.join(certDir, "cert.pem"),
+const openssl = findOpenssl();
+const pem = (name) => path.join(certDir, name);
+// Certificat X.509 v1, le format le moins bien accepté par les bibliothèques TLS.
+execFileSync(openssl, [
+  "req", "-newkey", "rsa:2048", "-nodes", "-subj", "/CN=fake-cast", "-keyout", pem("key.pem"), "-out", pem("req.pem"),
+], { stdio: "ignore" });
+execFileSync(openssl, [
+  "x509", "-req", "-in", pem("req.pem"), "-signkey", pem("key.pem"), "-days", "1", "-out", pem("cert.pem"),
 ], { stdio: "ignore" });
 
 const server = new castv2.Server({

@@ -19,11 +19,11 @@ export async function discoverCastDevices() {
 }
 
 /** Pour les réseaux qui filtrent la découverte. */
-export async function addCastHost(ip) {
+export async function addCastHost(ip, name) {
   const c = api();
   if (!c?.addHost) return { success: false, error: "Cast indisponible" };
   try {
-    return await c.addHost(ip);
+    return await c.addHost(ip, name);
   } catch (e) {
     return { success: false, error: e?.message || String(e) };
   }

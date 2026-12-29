@@ -191,8 +191,8 @@ pub async fn cast_discover(cast: CastState<'_>) -> Result<Value, ()> {
 }
 
 #[tauri::command]
-pub async fn cast_add_host(cast: CastState<'_>, ip: String) -> Result<Value, ()> {
-    Ok(cast.add_host(&ip).await)
+pub async fn cast_add_host(cast: CastState<'_>, ip: String, name: Option<String>) -> Result<Value, ()> {
+    Ok(cast.add_host(&ip, name.as_deref()).await)
 }
 
 #[tauri::command]

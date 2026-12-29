@@ -64,6 +64,8 @@ export default function CastControls({ getMedia, getCurrentTime, onMediaFailed, 
   const [showManual, setShowManual] = useState(false);
   const [manualIp, setManualIp] = useState("");
   const [adding, setAdding] = useState(false);
+  // Dans le menu : un toast passe derrière le clavier du téléphone.
+  const [menuError, setMenuError] = useState(null);
   const boxRef = useRef(null);
   const graceRef = useRef(null);
   // null = on suit l'état distant
@@ -86,6 +88,7 @@ export default function CastControls({ getMedia, getCurrentTime, onMediaFailed, 
   useEffect(() => onOpenChangeRef.current?.(open), [open]);
 
   const startSearch = () => {
+    setMenuError(null);
     setSearchExpired(false);
     discover();
     clearTimeout(graceRef.current);
@@ -136,6 +139,7 @@ export default function CastControls({ getMedia, getCurrentTime, onMediaFailed, 
       toast.error("Aucune vidéo à caster pour le moment.");
       return;
     }
+    setMenuError(null);
     const startAt = Math.floor(getCurrentTime?.() || 0);
     const res = await cast(id, { ...media, startAt });
     if (res.success) {
@@ -143,20 +147,24 @@ export default function CastControls({ getMedia, getCurrentTime, onMediaFailed, 
       toast.success("Lecture envoyée sur la TV");
     } else if (res.mediaFailed && onMediaFailed?.({ deviceId: id, startAt })) {
       toast.info("La TV ne lit pas cette source, essai d'une autre…");
-    } else toast.error(res.error || "Cast impossible");
+    } else setMenuError(res.error || "Cast impossible");
   };
 
   const handleAddHost = async (e) => {
     e.preventDefault();
-    if (!manualIp.trim() || adding) return;
+    // Le pavé numérique français donne une virgule à la place du point.
+    const ip = manualIp.replace(/,/g, ".").replace(/\s/g, "");
+    if (!ip || adding) return;
+    setMenuError(null);
     setAdding(true);
-    const res = await addHost(manualIp.trim());
+    const res = await addHost(ip);
     setAdding(false);
     if (res.success) {
       setManualIp("");
       setShowManual(false);
+      toast.success("TV trouvée, touche son nom pour lancer la lecture");
     } else {
-      toast.error(res.error || "Appareil introuvable");
+      setMenuError(res.error || "Appareil introuvable");
     }
   };
 
@@ -175,7 +183,7 @@ export default function CastControls({ getMedia, getCurrentTime, onMediaFailed, 
         disabled={adding}
         className="rounded-md bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-fg disabled:opacity-50"
       >
-        {adding ? <Loader2 className="animate-spin" size={14} /> : "Ajouter"}
+        {adding ? "Recherche…" : "Ajouter"}
       </button>
     </form>
   ) : (
@@ -221,6 +229,11 @@ export default function CastControls({ getMedia, getCurrentTime, onMediaFailed, 
                   <X size={14} />
                 </button>
               </div>
+              {menuError && (
+                <p role="alert" className="mb-2 rounded-md bg-primary/10 px-2 py-1.5 text-xs text-text ring-1 ring-primary/30">
+                  {menuError}
+                </p>
+              )}
               {devices.length === 0 && !searchExpired ? (
                 <div className="flex items-center gap-2 px-1 py-6 text-sm text-muted">
                   <Loader2 className="animate-spin" size={16} />

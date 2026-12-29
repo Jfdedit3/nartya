@@ -197,7 +197,7 @@ pub fn call(command: &str, args: &str) -> Value {
         }
         "cast_add_host" => core
             .runtime
-            .block_on(core.cast.add_host(args["ip"].as_str().unwrap_or(""))),
+            .block_on(core.cast.add_host(args["ip"].as_str().unwrap_or(""), args["name"].as_str())),
         "cast_diagnostics" => core.runtime.block_on(core.cast.diagnostics()),
         "cast_start" => core.runtime.block_on(core.cast.start(
             args["deviceId"].as_str().unwrap_or(""),

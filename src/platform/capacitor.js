@@ -603,9 +603,9 @@ export const capacitorPlatform = definePlatform({
           if (!(await coreReady())) return [];
           return (await coreCall("cast_discover")).devices || [];
         },
-        async addHost(ip) {
+        async addHost(ip, name) {
           if (!(await coreReady())) return CORE_MISSING;
-          return coreCall("cast_add_host", { ip: String(ip || "") });
+          return coreCall("cast_add_host", { ip: String(ip || ""), name: name || null });
         },
         async diagnostics() {
           return (await coreReady()) ? coreCall("cast_diagnostics") : null;

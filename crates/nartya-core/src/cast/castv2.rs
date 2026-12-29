@@ -13,7 +13,7 @@ use std::{
 
 use rustls::{
     client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier},
-    crypto::{ring, verify_tls12_signature, verify_tls13_signature, CryptoProvider},
+    crypto::ring,
     pki_types::{CertificateDer, ServerName, UnixTime},
     ClientConfig, DigitallySignedStruct, SignatureScheme,
 };
@@ -124,8 +124,10 @@ pub fn decode_message(buf: &[u8]) -> Option<CastMessage> {
 
 // ---- TLS
 
+/// Le certificat est auto-signé et accepté quel qu'il soit : vérifier la signature n'apporterait
+/// rien, et rustls refuserait ceux de vraies TV (X.509 v1, clé RSA de 1024 bits, SHA-1).
 #[derive(Debug)]
-struct AcceptAny(Arc<CryptoProvider>);
+struct AcceptAny;
 
 impl ServerCertVerifier for AcceptAny {
     fn verify_server_cert(
@@ -141,57 +143,82 @@ impl ServerCertVerifier for AcceptAny {
 
     fn verify_tls12_signature(
         &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls12_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        Ok(HandshakeSignatureValid::assertion())
     }
 
     fn verify_tls13_signature(
         &self,
-        message: &[u8],
-        cert: &CertificateDer<'_>,
-        dss: &DigitallySignedStruct,
+        _message: &[u8],
+        _cert: &CertificateDer<'_>,
+        _dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, rustls::Error> {
-        verify_tls13_signature(message, cert, dss, &self.0.signature_verification_algorithms)
+        Ok(HandshakeSignatureValid::assertion())
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
-        self.0.signature_verification_algorithms.supported_schemes()
+        use SignatureScheme::*;
+        vec![
+            ECDSA_NISTP256_SHA256, ECDSA_NISTP384_SHA384, ECDSA_NISTP521_SHA512, ED25519,
+            RSA_PSS_SHA256, RSA_PSS_SHA384, RSA_PSS_SHA512,
+            RSA_PKCS1_SHA256, RSA_PKCS1_SHA384, RSA_PKCS1_SHA512, RSA_PKCS1_SHA1,
+        ]
     }
 }
 
 fn tls_connector() -> Result<TlsConnector, String> {
     let provider = Arc::new(ring::default_provider());
-    let config = ClientConfig::builder_with_provider(provider.clone())
+    let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()
         .map_err(|e| e.to_string())?
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(AcceptAny(provider)))
+        .with_custom_certificate_verifier(Arc::new(AcceptAny))
         .with_no_client_auth();
     Ok(TlsConnector::from(Arc::new(config)))
 }
 
+/// Début du message quand l'appareil a accepté la connexion TCP, donc existe.
+pub const TLS_FAILURE: &str = "TLS";
+
 type Tls = tokio_rustls::client::TlsStream<TcpStream>;
 
 async fn connect_tls(host: Ipv4Addr, port: u16, timeout: Duration) -> Result<Tls, String> {
+    let tcp = tokio::time::timeout(timeout, TcpStream::connect((host, port)))
+        .await
+        .map_err(|_| "TCP : délai dépassé".to_string())?
+        .map_err(|e| format!("TCP : {e}"))?;
     let attempt = async {
-        let tcp = TcpStream::connect((host, port)).await.map_err(|e| e.to_string())?;
         let _ = tcp.set_nodelay(true);
         tls_connector()?
             .connect(ServerName::IpAddress(host.into()), tcp)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| format!("{TLS_FAILURE} : {e}"))
     };
     tokio::time::timeout(timeout, attempt)
         .await
-        .map_err(|_| "timeout".to_string())?
+        .map_err(|_| format!("{TLS_FAILURE} : délai dépassé"))?
 }
 
 /// L'appareil répond-il en TLS sur ce port ?
-pub async fn probe(host: Ipv4Addr, port: u16, timeout: Duration) -> bool {
-    connect_tls(host, port, timeout).await.is_ok()
+pub async fn probe(host: Ipv4Addr, port: u16, timeout: Duration) -> Result<(), String> {
+    connect_tls(host, port, timeout).await.map(drop)
+}
+
+/// Un appareil existe-t-il à cette adresse, même sans Cast ? Un refus de connexion en est la preuve ;
+/// 3000 et 3001 sont les ports de commande des TV LG, qui ignorent souvent les autres.
+pub async fn is_present(host: Ipv4Addr) -> bool {
+    let answers = |port| async move {
+        match tokio::time::timeout(Duration::from_millis(1500), TcpStream::connect((host, port))).await {
+            Ok(Ok(_)) => true,
+            Ok(Err(e)) => e.kind() == std::io::ErrorKind::ConnectionRefused,
+            Err(_) => false,
+        }
+    };
+    let (cast, web, lg, lg_tls) = tokio::join!(answers(8009), answers(80), answers(3000), answers(3001));
+    cast || web || lg || lg_tls
 }
 
 // ---- Client
@@ -490,7 +517,7 @@ mod tests {
         let port = listener.local_addr().unwrap().port();
         drop(listener);
         assert!(Client::connect(Ipv4Addr::LOCALHOST, port, Duration::from_secs(2), tx).await.is_err());
-        assert!(!probe(Ipv4Addr::LOCALHOST, port, Duration::from_secs(2)).await);
+        assert!(probe(Ipv4Addr::LOCALHOST, port, Duration::from_secs(2)).await.is_err());
     }
 
     /// Contre un vrai appareil : `NARTYA_CAST_HOST=192.168.1.20 cargo test appareil_reel -- --ignored --nocapture`
@@ -499,7 +526,7 @@ mod tests {
     #[ignore]
     async fn appareil_reel() {
         let host: Ipv4Addr = std::env::var("NARTYA_CAST_HOST").unwrap().parse().unwrap();
-        assert!(probe(host, 8009, Duration::from_secs(5)).await, "TLS refusé");
+        assert!(probe(host, 8009, Duration::from_secs(5)).await.is_ok(), "TLS refusé");
         let (tx, _rx) = mpsc::unbounded_channel();
         let client = Client::connect(host, 8009, Duration::from_secs(5), tx).await.unwrap();
         let status = client

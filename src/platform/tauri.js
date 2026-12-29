@@ -77,7 +77,7 @@ export const tauriPlatform = definePlatform({
   // Le serveur LAN et la découverte mDNS vivent dans la coque ; mêmes événements que l'ancienne coque.
   cast: {
     discover: () => invoke("cast_discover"),
-    addHost: (ip) => invoke("cast_add_host", { ip: String(ip || "") }),
+    addHost: (ip, name) => invoke("cast_add_host", { ip: String(ip || ""), name: name || null }),
     diagnostics: () => invoke("cast_diagnostics"),
     start: (deviceId, media) => invoke("cast_start", { deviceId, media }),
     control: (action, value) => invoke("cast_control", { action, value: value ?? null }),

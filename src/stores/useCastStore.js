@@ -11,25 +11,34 @@ import {
   onCastStatus,
 } from "@/api/cast";
 
-const MANUAL_HOSTS_KEY = "nartya-cast-manual-hosts";
+const KNOWN_HOSTS_KEY = "nartya-cast-manual-hosts";
 
-function readManualHosts() {
+/** Appareils déjà vus : [{ ip, name }]. Les anciennes entrées sont de simples adresses. */
+function readKnownHosts() {
   try {
-    const list = JSON.parse(localStorage.getItem(MANUAL_HOSTS_KEY) || "[]");
-    return Array.isArray(list) ? list.filter((ip) => typeof ip === "string") : [];
+    const list = JSON.parse(localStorage.getItem(KNOWN_HOSTS_KEY) || "[]");
+    if (!Array.isArray(list)) return [];
+    return list
+      .map((h) => (typeof h === "string" ? { ip: h, name: null } : h))
+      .filter((h) => typeof h?.ip === "string");
   } catch {
     return [];
   }
 }
 
-function saveManualHost(ip) {
+function rememberHosts(hosts) {
+  if (!hosts.length) return;
   try {
-    const list = [...new Set([ip, ...readManualHosts()])].slice(0, 5);
-    localStorage.setItem(MANUAL_HOSTS_KEY, JSON.stringify(list));
+    const ips = new Set(hosts.map((h) => h.ip));
+    const list = [...hosts, ...readKnownHosts().filter((h) => !ips.has(h.ip))].slice(0, 5);
+    localStorage.setItem(KNOWN_HOSTS_KEY, JSON.stringify(list));
   } catch {
     /* stockage indisponible : l'ajout reste valable pour la session */
   }
 }
+
+const rememberFound = (devices) =>
+  rememberHosts(devices.filter((d) => !d.manual).map((d) => ({ ip: d.host, name: d.name })));
 
 const ENDED_MESSAGES = {
   "media-error": "La TV n'a pas pu lire cette vidéo.",
@@ -48,12 +57,14 @@ export const useCastStore = create((set, get) => ({
   // La TV n'a pas su lire la source en cours : { deviceId, at }, pour en relancer une autre.
   mediaFailure: null,
   _subscribed: false,
-  _manualTried: false,
 
   init: () => {
     if (!get().available || get()._subscribed) return;
     set({ _subscribed: true });
-    onCastDevices((devices) => set({ devices }));
+    onCastDevices((devices) => {
+      set({ devices });
+      rememberFound(devices);
+    });
     onCastStatus((status) => {
       if (status?.ended) {
         const { deviceId, status: prev } = get();
@@ -74,16 +85,18 @@ export const useCastStore = create((set, get) => ({
   discover: async () => {
     if (!get().available) return;
     get().init();
-    set({ devices: await discoverCastDevices() });
-    if (!get()._manualTried) {
-      set({ _manualTried: true });
-      for (const ip of readManualHosts()) addCastHost(ip);
+    const devices = await discoverCastDevices();
+    set({ devices });
+    rememberFound(devices);
+    // Joints directement : beaucoup de box et de TV laissent passer la recherche une fois sur deux.
+    for (const { ip, name } of readKnownHosts()) {
+      if (!devices.some((d) => d.host === ip)) addCastHost(ip, name);
     }
   },
 
   addHost: async (ip) => {
     const res = await addCastHost(ip);
-    if (res.success) saveManualHost(ip);
+    if (res.success && !readKnownHosts().some((h) => h.ip === ip)) rememberHosts([{ ip, name: null }]);
     return res;
   },
 

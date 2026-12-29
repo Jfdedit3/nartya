@@ -20,7 +20,7 @@ use tokio::{sync::mpsc, task::AbortHandle};
 
 use crate::{host::Host, stream::Proxy};
 use castv2::{Client, Event, NS_MEDIA, NS_RECEIVER, PLATFORM_ID};
-use discovery::{Device, Devices, Discovery, DEFAULT_PORT};
+use discovery::{public_list, Device, Devices, Discovery, DEFAULT_PORT};
 
 /// Application « Default Media Receiver ».
 const MEDIA_APP_ID: &str = "CC1AD845";
@@ -111,8 +111,7 @@ impl Cast {
     }
 
     fn push_devices(&self) {
-        let list: Vec<Value> = self.devices.lock().unwrap().values().map(Device::to_json).collect();
-        self.emit("cast:devices", Value::Array(list));
+        self.emit("cast:devices", public_list(&self.devices));
     }
 
     // ---- Découverte
@@ -140,7 +139,7 @@ impl Cast {
                 }
             }
         }
-        Value::Array(self.devices.lock().unwrap().values().map(Device::to_json).collect())
+        public_list(&self.devices)
     }
 
     /// Un paquet multicast se perd facilement : on redemande tant que l'écoute est ouverte.
@@ -184,16 +183,27 @@ impl Cast {
         println!("[cast] découverte arrêtée");
     }
 
-    pub async fn add_host(&self, ip: &str) -> Value {
+    /// `name` : nom connu d'une découverte précédente.
+    pub async fn add_host(&self, ip: &str, name: Option<&str>) -> Value {
         let Some(ip) = ip.trim().parse::<Ipv4Addr>().ok().filter(|a| net::is_private_ipv4(*a)) else {
             return json!({ "success": false, "error": "Adresse IP locale invalide (ex. 192.168.1.20)" });
         };
-        if !castv2::probe(ip, DEFAULT_PORT, CONNECT_TIMEOUT).await {
-            return json!({ "success": false, "error": "Aucun appareil Cast ne répond à cette adresse." });
+        if let Err(cause) = castv2::probe(ip, DEFAULT_PORT, CONNECT_TIMEOUT).await {
+            eprintln!("[cast] {ip} : {cause}");
+            let error = if cause.starts_with(castv2::TLS_FAILURE) {
+                format!("La TV existe mais la connexion Cast a échoué ({cause}).")
+            } else if castv2::is_present(ip).await {
+                "Un appareil répond à cette adresse, mais Google Cast n'y est pas actif. Active-le dans les réglages de la TV.".into()
+            } else {
+                "Rien ne répond à cette adresse. Vérifie que la TV est allumée, sur la même Wi-Fi, et que l'adresse est la bonne.".into()
+            };
+            return json!({ "success": false, "error": error });
         }
         let device = Device {
             id: format!("manual:{ip}"),
-            name: format!("Appareil {ip}"),
+            name: name
+                .filter(|n| !n.is_empty())
+                .map_or_else(|| format!("Appareil {ip}"), str::to_string),
             host: ip,
             port: DEFAULT_PORT,
             manual: true,
@@ -450,7 +460,7 @@ impl Cast {
     /// `mediaFailed` : la TV a récupéré la vidéo sans savoir la lire, une autre source peut passer.
     async fn explain_failure(&self, failure: &Failure, device: &Device, started: Instant) -> Value {
         match failure.stage {
-            "connect" => json!({ "error": format!("L'appareil ne répond pas. Vérifie qu'il est allumé et sur le même réseau que {THIS_DEVICE}.") }),
+            "connect" => json!({ "error": format!("L'appareil ne répond pas. Vérifie qu'il est allumé et sur le même réseau que {THIS_DEVICE}, sans VPN. ({}:{}, {})", device.host, device.port, failure.message) }),
             "launch" => json!({ "error": "L'appareil a refusé de lancer la lecture. Réessaie dans quelques secondes." }),
             _ => {
                 let reached = self
