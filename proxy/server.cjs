@@ -40,6 +40,13 @@ function parseCatalogue(html, page) {
   return { page, pages, items };
 }
 
+// Scripts actifs de la page. Le site garde en commentaire un modèle « Saison 2 à 10, Film »
+// et parfois des sections entières : les lire donnerait des saisons qui n'existent pas.
+const activeScripts = (html) =>
+  [...html.matchAll(/<!--[\s\S]*?-->|<script\b[^>]*>([\s\S]*?)<\/script>/gi)]
+    .map((m) => (m[1] || "").replace(/\/\*[\s\S]*?\*\/|<!--[\s\S]*?(?:-->|$)|(?<=^|\n)[ \t]*\/\/[^\n]*/g, ""))
+    .join("\n");
+
 async function anime(slug) {
   const html = await fetchHtml(`/catalogue/${slug}/`);
   const banner = (html.match(/<img[^>]*id="imgOeuvre"[^>]*src="([^"]+)"/i) || [])[1]
@@ -51,7 +58,7 @@ async function anime(slug) {
   // saison1, saison1hs, film, oav… et vostfr, vf, vf1, va… : la source en ajoute, on ne filtre pas.
   const seasons = [];
   const seen = new Set();
-  for (const m of html.matchAll(/panneauAnime\(\s*"([^"]+)"\s*,\s*"([a-z0-9-]+\/[a-z0-9-]+)\/?"\s*\)/g)) {
+  for (const m of activeScripts(html).matchAll(/panneauAnime\(\s*"([^"]+)"\s*,\s*"([a-z0-9-]+\/[a-z0-9-]+)\/?"\s*\)/g)) {
     if (m[1] === "nom") continue; // exemple dans un commentaire du template
     const key = m[2];
     if (seen.has(key)) continue;

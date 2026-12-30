@@ -28,3 +28,6 @@ export const resolveLien = (jeton, id) =>
   embeddedProxy
     ? invoke("lien", { jeton, id })
     : get(`/api/lien?j=${encodeURIComponent(jeton)}&l=${encodeURIComponent(id)}`);
+
+/** Flux vidéo `{ url, hls }`, ou null : le lecteur d'origine s'affiche. Seulement dans l'app. */
+export const getFlux = (url) => (embeddedProxy ? invoke("flux", { url }) : Promise.resolve(null));

@@ -78,6 +78,12 @@ pub struct Season {
     episodes: Vec<Episode>,
 }
 
+#[derive(Serialize)]
+pub struct Flux {
+    url: String,
+    hls: bool,
+}
+
 pub struct Proxy(reqwest::Client);
 
 impl Proxy {
@@ -114,6 +120,16 @@ impl Proxy {
         let page = page.to_string();
         let res = self.get(&["catalogue", ""], &[("search", q), ("page", &page)]).await?;
         res.text().await.map_err(|e| e.to_string())
+    }
+
+    async fn flux(&self, url: &str) -> Result<Option<Flux>, String> {
+        let url = reqwest::Url::parse(url).map_err(|e| e.to_string())?;
+        if !matches!(url.scheme(), "http" | "https") {
+            return Ok(None);
+        }
+        let res = self.0.get(url).header("Referer", format!("{BASE}/")).send().await;
+        let res = res.and_then(|r| r.error_for_status()).map_err(|e| e.without_url().to_string())?;
+        Ok(parse_flux(&res.text().await.map_err(|e| e.without_url().to_string())?))
     }
 
     async fn html(&self, path: &[&str]) -> Result<String, String> {
@@ -178,6 +194,34 @@ fn parse_catalogue(html: &str, page: usize) -> Catalogue {
     Catalogue { page, pages, items }
 }
 
+/// Scripts actifs de la page. Le site garde en commentaire un modèle « Saison 2 à 10, Film »
+/// et parfois des sections entières : les lire donnerait des saisons qui n'existent pas.
+fn active_scripts(html: &str) -> String {
+    re!(r"(?is)<!--.*?-->|<script\b[^>]*>(.*?)</script>")
+        .captures_iter(html)
+        .filter_map(|m| m.get(1))
+        .map(|script| {
+            re!(r"(?s)/\*.*?\*/|<!--.*?(?:-->|\z)|(?m:^[ \t]*//[^\n]*)").replace_all(script.as_str(), "") + "\n"
+        })
+        .collect()
+}
+
+/// Adresse du flux quand la page d'un lecteur la publie en clair.
+fn parse_flux(html: &str) -> Option<Flux> {
+    [
+        re!(r#"sources:\s*\[\s*\{\s*(?:file|src):\s*["']([^"']+)["']"#),
+        re!(r#"(?i)<meta\s+property=["']og:video["']\s+content=["']([^"']+)["']"#),
+        re!(r#"(?i)<source[^>]+src=["']([^"']+)["']"#),
+    ]
+    .into_iter()
+    .filter_map(|re| reqwest::Url::parse(&unesc(first(re, html)?)).ok())
+    .filter(|url| matches!(url.scheme(), "http" | "https"))
+    .find_map(|url| {
+        let hls = url.path().ends_with(".m3u8");
+        (hls || url.path().ends_with(".mp4")).then(|| Flux { url: url.into(), hls })
+    })
+}
+
 fn parse_anime(html: &str, slug: &str) -> Anime {
     let fallback = || slug.replace('-', " ");
     let title = first(re!(r"(?i)<title>([^<]+)</title>"), html)
@@ -201,7 +245,7 @@ fn parse_anime(html: &str, slug: &str) -> Anime {
     let panels = re!(r#"panneauAnime\(\s*"([^"]+)"\s*,\s*"([a-z0-9-]+)/([a-z0-9-]+)/?"\s*\)"#);
     let mut seen = HashSet::new();
     let mut seasons = Vec::new();
-    for m in panels.captures_iter(html) {
+    for m in panels.captures_iter(&active_scripts(html)) {
         let (name, saison, lang) = (&m[1], &m[2], &m[3]);
         // « nom » : exemple dans un commentaire du site.
         if name == "nom" || !seen.insert((saison.to_owned(), lang.to_owned())) {
@@ -286,6 +330,12 @@ pub async fn lien(proxy: State<'_, Proxy>, jeton: String, id: String) -> Result<
     res.json().await.map_err(|e| e.without_url().to_string())
 }
 
+/// Flux vidéo d'un lecteur, ou `None` s'il faut garder sa page d'origine.
+#[tauri::command]
+pub async fn flux(proxy: State<'_, Proxy>, url: String) -> Result<Option<Flux>, String> {
+    proxy.flux(&url).await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -306,12 +356,38 @@ mod tests {
     #[test]
     fn anime_garde_films_oav_et_langues() {
         let html = r#"<title>X | Anime-Sama - Streaming</title><div id="synopsis"><p>Un  <b>texte</b></p></div>
-            panneauAnime("nom", "saison1/vostfr"); panneauAnime("S1", "saison1/vostfr"); panneauAnime("S1", "saison1/vostfr");
-            panneauAnime("HS", "saison1hs/vf1"); panneauAnime("Films", "film/vf"); panneauAnime("nom", "url");"#;
+            <script>/* panneauAnime("nom", "saison1/vostfr"); */ panneauAnime("S1", "saison1/vostfr"); panneauAnime("S1", "saison1/vostfr");
+            panneauAnime("HS", "saison1hs/vf1"); panneauAnime("Films", "film/vf"); panneauAnime("nom", "url");</script>"#;
         let a = parse_anime(html, "x");
         assert_eq!((a.title.as_str(), a.synopsis.as_str()), ("X", "Un texte"));
         let paths: Vec<_> = a.seasons.iter().map(|s| s.path.as_str()).collect();
         assert_eq!(paths, ["/catalogue/x/saison1/vostfr/", "/catalogue/x/saison1hs/vf1/", "/catalogue/x/film/vf/"]);
+    }
+
+    #[test]
+    fn anime_ignore_les_saisons_en_commentaire() {
+        let html = r#"<!-- <h2>Anime</h2><script>panneauAnime("S8", "saison8/vostfr");</script> -->
+            <script>
+            /*panneauAnime("nom", "url"); -> autant qu'on veut*/
+            panneauAnime("Saison 1", "saison1/vostfr");
+            /*panneauAnime("Saison 2", "saison2/vostfr");
+            panneauAnime("Film", "film/vostfr");*/
+            <!--panneauAnime("OAV", "oav/vostfr");-->
+            //panneauAnime("Saison 3", "saison3/vostfr");
+            panneauAnime("Saison 4", "saison4/vostfr");
+            </script><script>panneauAnime("Kai", "kai/vostfr");</script>"#;
+        let names: Vec<_> = parse_anime(html, "x").seasons.into_iter().map(|s| s.name).collect();
+        assert_eq!(names, ["Saison 1", "Saison 4", "Kai"]);
+    }
+
+    #[test]
+    fn flux_publie_en_clair() {
+        let f = parse_flux("sources: [{ file: 'https://c/a/master.m3u8?t=1&e=2' }]").unwrap();
+        assert_eq!((f.url.as_str(), f.hls), ("https://c/a/master.m3u8?t=1&e=2", true));
+        let f = parse_flux(r#"<meta property="og:video" content="https://c/v.mp4?a=1&amp;b=2"/>"#).unwrap();
+        assert_eq!((f.url.as_str(), f.hls), ("https://c/v.mp4?a=1&b=2", false));
+        assert!(parse_flux("sources: [{ file: 'javascript:x.mp4' }]").is_none());
+        assert!(parse_flux("<p>rien</p>").is_none());
     }
 
     #[test]
@@ -344,6 +420,7 @@ mod tests {
         assert!(!a.seasons.is_empty() && !s.episodes.is_empty());
         let id = s.episodes[0].players[0].id.clone().unwrap();
         let res = proxy.get(&["api", "lien.php"], &[("j", &s.eps_jeton), ("l", &id)]).await.unwrap();
-        assert!(res.json::<Value>().await.unwrap()["u"].as_str().unwrap().starts_with("http"));
+        let link = res.json::<Value>().await.unwrap()["u"].as_str().unwrap().to_owned();
+        assert!(proxy.flux(&link).await.unwrap().unwrap().hls);
     }
 }

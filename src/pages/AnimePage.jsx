@@ -48,6 +48,7 @@ export default function AnimePage() {
       {anime.synopsis && <p className="mt-3 leading-relaxed text-muted">{anime.synopsis}</p>}
 
       <h2 className="mt-8 text-lg font-bold">Saisons</h2>
+      {anime.seasons.length === 0 && <p className="mt-3 text-muted">Aucune saison disponible pour le moment.</p>}
       <div className="mt-3 flex flex-wrap gap-2">
         {anime.seasons.map((s) => (
           <button

@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Link, useParams, useNavigate } from "react-router-dom";
-import { getSeason, resolveLien } from "@/api/proxy";
+import { getFlux, getSeason, resolveLien } from "@/api/proxy";
+import VideoPlayer from "@/components/VideoPlayer";
 
 // Seules les adresses web sont chargées dans l'iframe.
 const webUrl = (u) => (/^(https?:)?\/\//i.test(u || "") ? u : "");
@@ -11,6 +12,8 @@ export default function WatchPage() {
   const [season, setSeason] = useState(null);
   const [player, setPlayer] = useState(0);
   const [url, setUrl] = useState("");
+  const [flux, setFlux] = useState(undefined); // undefined : en recherche, null : aucun flux lisible
+  const [original, setOriginal] = useState(false); // lecteur du site choisi à la main
   const [error, setError] = useState("");
   const [playerError, setPlayerError] = useState("");
 
@@ -49,6 +52,20 @@ export default function WatchPage() {
     };
   }, [season, episode, current]);
 
+  useEffect(() => {
+    setFlux(undefined);
+    if (!url) return;
+    let stale = false;
+    getFlux(url.startsWith("//") ? `https:${url}` : url)
+      .then((f) => !stale && setFlux(f))
+      .catch(() => !stale && setFlux(null));
+    return () => {
+      stale = true;
+    };
+  }, [url]);
+
+  const goTo = (n) => navigate(`/watch/${slug}/${saison}/${lang}/${n}`);
+
   if (error) return <div className="mx-auto max-w-5xl px-4 py-10 text-red-400">{error}</div>;
   if (!season) return <div className="mx-auto max-w-5xl px-4 py-10 text-muted">Chargement…</div>;
   if (!episode) return <div className="mx-auto max-w-5xl px-4 py-10">Épisode introuvable.</div>;
@@ -59,13 +76,21 @@ export default function WatchPage() {
         <Link to={`/anime/${slug}`} className="text-sm text-muted hover:text-fg">← Fiche</Link>
         <span className="text-sm text-muted">{saison} · {lang.toUpperCase()} · Épisode {ep}</span>
         <span className="ml-auto flex gap-2">
-          <button disabled={Number(ep) <= 1} onClick={() => navigate(`/watch/${slug}/${saison}/${lang}/${Number(ep) - 1}`)} className="rounded-lg border border-border bg-surface px-3 py-1.5 text-sm disabled:opacity-40">← Préc.</button>
-          <button disabled={Number(ep) >= season.episodes.length} onClick={() => navigate(`/watch/${slug}/${saison}/${lang}/${Number(ep) + 1}`)} className="rounded-lg border border-border bg-surface px-3 py-1.5 text-sm disabled:opacity-40">Suiv. →</button>
+          <button disabled={Number(ep) <= 1} onClick={() => goTo(Number(ep) - 1)} className="rounded-lg border border-border bg-surface px-3 py-1.5 text-sm disabled:opacity-40">← Préc.</button>
+          <button disabled={Number(ep) >= season.episodes.length} onClick={() => goTo(Number(ep) + 1)} className="rounded-lg border border-border bg-surface px-3 py-1.5 text-sm disabled:opacity-40">Suiv. →</button>
         </span>
       </div>
 
       <div className="mt-4 aspect-video w-full overflow-hidden rounded-2xl bg-black">
-        {url ? (
+        {url && flux && !original ? (
+          <VideoPlayer
+            key={flux.url}
+            src={flux.url}
+            hls={flux.hls}
+            onError={() => setFlux(null)}
+            onNext={Number(ep) < season.episodes.length ? () => goTo(Number(ep) + 1) : undefined}
+          />
+        ) : url && (original || flux === null) ? (
           <iframe key={url} src={url} className="h-full w-full" allowFullScreen title="Lecteur" />
         ) : (
           <div className="flex h-full items-center justify-center text-muted">{playerError || "Résolution du lien…"}</div>
@@ -82,6 +107,14 @@ export default function WatchPage() {
             {p.player} {p.host ? `(${p.host})` : ""}
           </button>
         ))}
+        {flux && (
+          <button
+            onClick={() => setOriginal(!original)}
+            className="ml-auto rounded-lg border border-border bg-surface px-3 py-2 text-sm font-semibold hover:border-primary"
+          >
+            {original ? "Lecteur Nartya" : "Lecteur d'origine"}
+          </button>
+        )}
       </div>
     </div>
   );
