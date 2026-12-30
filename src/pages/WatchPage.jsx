@@ -49,9 +49,10 @@ export default function WatchPage() {
 
   const seasonName = anime?.seasons.find((s) => s.saison === saison)?.name || saison;
   const total = season?.episodes.length;
+  const label = season?.episodes[Number(ep) - 1]?.label;
   const context = useMemo(
-    () => anime && total >= Number(ep) && { anime, saison, season: seasonName, lang, ep: Number(ep), total },
-    [anime, saison, seasonName, lang, ep, total],
+    () => anime && total >= Number(ep) && { anime, saison, season: seasonName, lang, ep: Number(ep), label, total },
+    [anime, saison, seasonName, lang, ep, label, total],
   );
   const entry = library.episodes[episodeKey(slug, saison, ep)];
 
@@ -107,7 +108,7 @@ export default function WatchPage() {
     <div className="mx-auto max-w-5xl px-4 py-8 md:px-8">
       <div className="flex flex-wrap items-center gap-3">
         <Link to={`/anime/${slug}`} className="text-sm text-muted hover:text-text">← Fiche</Link>
-        <span className="text-sm text-muted">{seasonName} · Épisode {ep}</span>
+        <span className="text-sm text-muted">{seasonName} · {label}</span>
         {season.langs.length > 1 &&
           season.langs.map((l) => (
             <button

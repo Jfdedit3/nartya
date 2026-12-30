@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { embeddedProxy, getCatalogue } from "@/api/proxy";
 import AnimeCard, { CARD_GRID } from "@/components/AnimeCard";
-import { continueWatching, useLibrary } from "@/lib/library";
+import { continueWatching, episodeLabel, useLibrary } from "@/lib/library";
 
-export default function HomePage() {
+/** Catalogue ; `kind` : catégorie du site (« Film », « Autres »), vide pour les animes. */
+export default function HomePage({ kind = "", title = "Catalogue" }) {
   const resume = continueWatching(useLibrary()).slice(0, 6);
   const [q, setQ] = useState("");
   const [items, setItems] = useState([]);
@@ -24,7 +25,7 @@ export default function HomePage() {
       setLoading(true);
       setError("");
       try {
-        const data = await getCatalogue(q, page);
+        const data = await getCatalogue(q, page, kind);
         if (stale) return;
         setItems((prev) => {
           if (page === 1) return data.items;
@@ -42,11 +43,11 @@ export default function HomePage() {
       stale = true;
       clearTimeout(t);
     };
-  }, [q, page]);
+  }, [q, page, kind]);
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 md:px-8">
-      {!q && resume.length > 0 && (
+      {!q && !kind && resume.length > 0 && (
         <section className="mb-10">
           <h2 className="text-xl font-black">Reprendre</h2>
           <div className={`mt-4 ${CARD_GRID}`}>
@@ -58,20 +59,20 @@ export default function HomePage() {
                 cover={e.cover}
                 progress={e.watched ? 1 : e.duration ? e.time / e.duration : 0}
               >
-                <p className="truncate">{e.season} · Épisode {e.ep}</p>
+                <p className="truncate">{e.season} · {episodeLabel(e)}</p>
               </AnimeCard>
             ))}
           </div>
         </section>
       )}
-      <h1 className="text-3xl font-black">Catalogue</h1>
+      <h1 className="text-3xl font-black">{title}</h1>
       <p className="mt-1 text-sm text-muted">
         {loading && page === 1 ? "chargement…" : `${items.length} titre${items.length > 1 ? "s affichés" : " affiché"}`}
       </p>
       <input
         value={q}
         onChange={(e) => search(e.target.value)}
-        placeholder="Rechercher un anime…"
+        placeholder="Rechercher…"
         className="mt-5 w-full max-w-xl rounded-xl border border-border bg-surface px-4 py-3 outline-none focus:border-primary"
       />
       {error && (

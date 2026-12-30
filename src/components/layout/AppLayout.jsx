@@ -3,6 +3,8 @@ import { embeddedProxy } from "@/api/proxy";
 
 const LINKS = [
   ["/", "Catalogue"],
+  ["/films", "Films"],
+  ["/autres", "Autres séries"],
   ["/planning", "Planning"],
   ["/liste", "Ma liste"],
   ["/historique", "Historique"],

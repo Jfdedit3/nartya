@@ -13,7 +13,9 @@ export default function App() {
   return (
     <Routes>
       <Route element={<AppLayout />}>
-        <Route index element={<HomePage />} />
+        <Route index element={<HomePage key="tout" />} />
+        <Route path="films" element={<HomePage key="films" kind="Film" title="Films" />} />
+        <Route path="autres" element={<HomePage key="autres" kind="Autres" title="Autres séries" />} />
         <Route path="anime/:slug" element={<AnimePage />} />
         <Route path="watch/:slug/:saison/:lang/:ep" element={<WatchPage />} />
         <Route path="planning" element={<PlanningPage />} />

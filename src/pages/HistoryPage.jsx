@@ -1,5 +1,5 @@
 import { Link } from "react-router-dom";
-import { clearHistory, history, removeEpisode, useLibrary } from "@/lib/library";
+import { clearHistory, episodeLabel, history, removeEpisode, useLibrary } from "@/lib/library";
 
 export default function HistoryPage() {
   const entries = history(useLibrary());
@@ -26,7 +26,7 @@ export default function HistoryPage() {
               <span className="min-w-0">
                 <span className="block truncate font-semibold">{e.title || e.slug}</span>
                 <span className="block truncate text-sm text-muted">
-                  {e.season} · Épisode {e.ep} · {e.lang.toUpperCase()}
+                  {e.season} · {episodeLabel(e)} · {e.lang.toUpperCase()}
                   {e.watched ? " · Vu" : e.duration ? ` · ${Math.round((e.time / e.duration) * 100)} %` : ""}
                 </span>
               </span>

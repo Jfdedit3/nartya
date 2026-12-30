@@ -57,6 +57,8 @@ export default function AnimePage() {
   if (error) return <div className="mx-auto max-w-4xl px-4 py-10 text-red-400">{error}</div>;
   if (!anime) return <div className="mx-auto max-w-4xl px-4 py-10 text-muted">Chargement…</div>;
 
+  // Un film a un titre, trop long pour la grille des numéros.
+  const titled = data?.episodes.some((ep) => !ep.label.startsWith("Épisode "));
   const saved = library.anime[slug];
   const langs = data?.langs.length ? data.langs : data ? [data.lang] : [];
 
@@ -122,16 +124,16 @@ export default function AnimePage() {
           ) : data.episodes.length === 0 ? (
             <p className="mt-3 text-muted">Aucun épisode disponible.</p>
           ) : (
-            <div className="mt-3 grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
+            <div className={`mt-3 grid gap-2 ${titled ? "sm:grid-cols-2" : "grid-cols-4 sm:grid-cols-6 md:grid-cols-8"}`}>
               {data.episodes.map((ep) => {
                 const entry = library.episodes[episodeKey(slug, season.saison, ep.number)];
                 return (
                   <Link
                     key={ep.number}
                     to={`/watch/${slug}/${season.saison}/${data.lang}/${ep.number}`}
-                    className={`relative overflow-hidden rounded-lg border bg-surface py-2 text-center text-sm font-semibold hover:border-primary ${entry?.watched ? "border-primary/50 text-muted" : "border-border"}`}
+                    className={`relative overflow-hidden rounded-lg border bg-surface px-2 py-2 text-center text-sm font-semibold hover:border-primary ${entry?.watched ? "border-primary/50 text-muted" : "border-border"}`}
                   >
-                    {entry?.watched && "✓ "}EP {ep.number}
+                    {entry?.watched && "✓ "}{titled ? ep.label : ep.label.replace("Épisode", "EP")}
                     {!entry?.watched && entry?.duration > 0 && (
                       <span className="absolute bottom-0 left-0 h-1 bg-primary" style={{ width: `${(entry.time / entry.duration) * 100}%` }} />
                     )}

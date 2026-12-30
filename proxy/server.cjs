@@ -69,6 +69,26 @@ async function anime(slug) {
   return { slug, title, cover: banner, synopsis, seasons };
 }
 
+// Noms des épisodes, comme le site les construit : `newSPF` pour les titres de films, `newSP`
+// pour les épisodes spéciaux (« 12.5 »), le reste est numéroté.
+function episodeLabels(html, total) {
+  const list = activeScripts(html).split("resetListe();").pop();
+  const labels = [];
+  let specials = 0;
+  for (const m of list.matchAll(/(creerListe|newSPF?|finirListe)\(\s*(?:"([^"]*)"|'([^']*)'|([\d.]+))\s*(?:,\s*(\d+)\s*)?\)/g)) {
+    const value = m[2] ?? m[3] ?? m[4];
+    if (m[1].startsWith("newSP")) {
+      specials++;
+      labels.push(m[1] === "newSPF" ? unesc(value) : `Épisode ${value}`);
+      continue;
+    }
+    const end = m[1] === "creerListe" ? Number(m[5] || 0) : total - specials;
+    for (let n = Number(value) || 1; n <= end && labels.length < total; n++) labels.push(`Épisode ${n}`);
+  }
+  while (labels.length < total) labels.push(`Épisode ${labels.length + 1}`);
+  return labels.slice(0, total);
+}
+
 async function season(slug, saison, lang) {
   const html = await fetchHtml(`/catalogue/${slug}/${saison}/${lang}/`);
   const eps = {};
@@ -82,8 +102,9 @@ async function season(slug, saison, lang) {
   const epsJeton = (html.match(/var epsJeton = "([^"]+)"/) || [])[1] || "";
   const arrays = Object.entries(eps).sort((a, b) => Number(a[0].slice(3)) - Number(b[0].slice(3)));
   const count = Math.max(0, ...arrays.map(([, arr]) => arr.length));
-  const episodes = Array.from({ length: count }, (_, i) => ({
+  const episodes = episodeLabels(html, count).map((label, i) => ({
     number: i + 1,
+    label,
     players: arrays.map(([key, arr], pi) => {
       const url = arr[i];
       if (!url) return null;
@@ -133,7 +154,12 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === "/api/health") return res.end(JSON.stringify({ ok: true, source: BASE }));
     if (url.pathname === "/api/catalogue") {
       const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
-      const query = new URLSearchParams({ search: url.searchParams.get("q") || "", page: String(page) });
+      const search = url.searchParams.get("q") || "";
+      const query = new URLSearchParams({ search, page: String(page) });
+      // Sans catégorie : les animes plutôt que les scans, sans épisode ; une recherche porte sur tout.
+      const kind = url.searchParams.get("kind");
+      if (kind === "Film" || kind === "Autres") query.set("type[]", kind);
+      else if (!search) query.set("type[]", "Anime");
       return res.end(JSON.stringify(parseCatalogue(await fetchHtml(`/catalogue/?${query}`), page)));
     }
     const a = url.pathname.match(/^\/api\/anime\/([\w.-]+)\/$/);

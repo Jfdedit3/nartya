@@ -10,7 +10,7 @@ export const STATUSES = { todo: "À voir", doing: "En cours", done: "Terminé" }
 const empty = () => ({
   version: 1,
   anime: {}, // slug -> { title, cover, favorite, status, at }
-  episodes: {}, // slug/saison/épisode -> { lang, season, time, duration, played, counted, watched, at }
+  episodes: {}, // slug/saison/épisode -> { lang, season, label, time, duration, played, counted, watched, at }
   stats: { seconds: 0, nights: 0, days: {}, seasons: {} },
   settings: { autoNext: true, lang: "vostfr", volume: 1, speed: 1 },
 });
@@ -81,9 +81,9 @@ export const setStatus = (anime, status) => update((s) => patchAnime(s, anime, {
 export const setSetting = (name, value) =>
   update((s) => ({ ...s, settings: { ...s.settings, [name]: value } }));
 
-function patchEpisode(s, { anime, saison, season, lang, ep, total }, patch) {
+function patchEpisode(s, { anime, saison, season, lang, ep, label, total }, patch) {
   const key = episodeKey(anime.slug, saison, ep);
-  const episodes = { ...s.episodes, [key]: { ...s.episodes[key], lang, season, at: Date.now(), ...patch } };
+  const episodes = { ...s.episodes, [key]: { ...s.episodes[key], lang, season, label, at: Date.now(), ...patch } };
   // Commencer un anime le range dans « En cours », sans toucher à un choix déjà fait.
   const status = s.anime[anime.slug]?.status;
   let next = patchAnime({ ...s, episodes }, anime, { status: !status || status === "todo" ? "doing" : status });
@@ -135,6 +135,9 @@ export function resumeAt(entry) {
   if (!entry?.time || entry.time < 10) return 0;
   return entry.time >= entry.duration * WATCHED_RATIO ? 0 : entry.time;
 }
+
+/** « Épisode 3 », ou le titre d'un film. */
+export const episodeLabel = (entry) => entry.label || `Épisode ${entry.ep}`;
 
 /** Historique, du plus récent au plus ancien. */
 export function history(library) {

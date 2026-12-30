@@ -65,6 +65,7 @@ pub struct Player {
 #[derive(Serialize)]
 pub struct Episode {
     number: usize,
+    label: String,
     players: Vec<Player>,
 }
 
@@ -134,9 +135,17 @@ impl Proxy {
         Ok(res)
     }
 
-    async fn catalogue_html(&self, q: &str, page: usize) -> Result<String, String> {
+    async fn catalogue_html(&self, q: &str, page: usize, kind: &str) -> Result<String, String> {
         let page = page.to_string();
-        let res = self.get(&["catalogue", ""], &[("search", q), ("page", &page)]).await?;
+        let mut query = vec![("search", q), ("page", page.as_str())];
+        // Sans catégorie, on montre les animes (films compris) plutôt que les scans, qui n'ont pas
+        // d'épisode ; une recherche, elle, porte sur tout.
+        match kind {
+            "Film" | "Autres" => query.push(("type[]", kind)),
+            _ if q.is_empty() => query.push(("type[]", "Anime")),
+            _ => {}
+        }
+        let res = self.get(&["catalogue", ""], &query).await?;
         res.text().await.map_err(|e| e.to_string())
     }
 
@@ -284,6 +293,35 @@ fn parse_anime(html: &str, slug: &str) -> Anime {
     Anime { slug: slug.to_owned(), title, cover, synopsis, seasons }
 }
 
+/// Noms des épisodes, comme le site les construit : `newSPF` pour les titres de films, `newSP`
+/// pour les épisodes spéciaux (« 12.5 »), le reste est numéroté.
+fn episode_labels(html: &str, total: usize) -> Vec<String> {
+    let scripts = active_scripts(html);
+    // Chaque `resetListe()` repart de zéro : seule la dernière liste compte.
+    let list = scripts.rsplit("resetListe();").next().unwrap_or_default();
+    let calls = re!(r#"(creerListe|newSPF?|finirListe)\(\s*(?:"([^"]*)"|'([^']*)'|([\d.]+))\s*(?:,\s*(\d+)\s*)?\)"#);
+    let numbered = |n: &str| format!("Épisode {n}");
+    let mut labels = Vec::new();
+    let mut specials = 0;
+    for m in calls.captures_iter(list) {
+        let value = m.get(2).or(m.get(3)).or(m.get(4)).map_or("", |v| v.as_str());
+        let start = value.parse::<usize>().unwrap_or(1);
+        let end = match &m[1] {
+            "creerListe" => m.get(5).and_then(|v| v.as_str().parse().ok()).unwrap_or(0),
+            "finirListe" => total.saturating_sub(specials),
+            kind => {
+                specials += 1;
+                labels.push(if kind == "newSPF" { unesc(value) } else { numbered(value) });
+                continue;
+            }
+        };
+        labels.extend((start..=end).take(total).map(|n| numbered(&n.to_string())));
+    }
+    labels.truncate(total);
+    labels.extend((labels.len()..total).map(|i| numbered(&(i + 1).to_string())));
+    labels
+}
+
 fn parse_season(html: &str, slug: &str, saison: &str, lang: &str) -> Season {
     let mut sources: BTreeMap<u32, Vec<Option<String>>> = BTreeMap::new();
     for m in re!(r"(?s)var eps(\d+) = (\[.*?\]);").captures_iter(html) {
@@ -295,9 +333,12 @@ fn parse_season(html: &str, slug: &str, saison: &str, lang: &str) -> Season {
     let infos: HashMap<String, Value> = json_var(re!(r"(?s)var lecteursInfos = (\{.*?\});"), html);
 
     let count = sources.values().map(Vec::len).max().unwrap_or(0);
-    let episodes = (0..count)
-        .map(|i| Episode {
+    let episodes = episode_labels(html, count)
+        .into_iter()
+        .enumerate()
+        .map(|(i, label)| Episode {
             number: i + 1,
+            label,
             players: sources
                 .values()
                 .enumerate()
@@ -365,9 +406,9 @@ fn parse_planning(html: &str) -> Vec<Day> {
 }
 
 #[tauri::command]
-pub async fn catalogue(proxy: State<'_, Proxy>, q: String, page: usize) -> Result<Catalogue, String> {
+pub async fn catalogue(proxy: State<'_, Proxy>, q: String, page: usize, kind: String) -> Result<Catalogue, String> {
     let page = page.max(1);
-    let html = proxy.catalogue_html(q.trim(), page).await?;
+    let html = proxy.catalogue_html(q.trim(), page, &kind).await?;
     Ok(parse_catalogue(&html, page))
 }
 
@@ -459,6 +500,19 @@ mod tests {
     }
 
     #[test]
+    fn noms_des_films_et_episodes_speciaux() {
+        let html = r#"<script>resetListe(); finirListe(1);</script><script>
+            /* creerListe(1, 9); newSPF("non"); */
+            resetListe();
+            creerListe(1, 2);newSP(2.5);
+            newSPF("L'été");
+            finirListe(3);</script>"#;
+        assert_eq!(episode_labels(html, 6), ["Épisode 1", "Épisode 2", "Épisode 2.5", "L'été", "Épisode 3", "Épisode 4"]);
+        assert_eq!(episode_labels("", 2), ["Épisode 1", "Épisode 2"]);
+        assert_eq!(episode_labels("<script>newSPF('A');newSPF('B')</script>", 1), ["A"]);
+    }
+
+    #[test]
     fn flux_publie_en_clair() {
         let f = parse_flux("sources: [{ file: 'https://c/a/master.m3u8?t=1&e=2' }]").unwrap();
         assert_eq!((f.url.as_str(), f.hls), ("https://c/a/master.m3u8?t=1&e=2", true));
@@ -487,9 +541,13 @@ mod tests {
     #[ignore]
     async fn site_reel() {
         let proxy = Proxy::new().unwrap();
-        let c = parse_catalogue(&proxy.catalogue_html("", 1).await.unwrap(), 1);
-        let c2 = parse_catalogue(&proxy.catalogue_html("", 2).await.unwrap(), 2);
-        let r = parse_catalogue(&proxy.catalogue_html("one piece", 1).await.unwrap(), 1);
+        let c = parse_catalogue(&proxy.catalogue_html("", 1, "").await.unwrap(), 1);
+        let c2 = parse_catalogue(&proxy.catalogue_html("", 2, "").await.unwrap(), 2);
+        let r = parse_catalogue(&proxy.catalogue_html("one piece", 1, "").await.unwrap(), 1);
+        let f = parse_catalogue(&proxy.catalogue_html("silent", 1, "Film").await.unwrap(), 1);
+        let o = parse_catalogue(&proxy.catalogue_html("", 1, "Autres").await.unwrap(), 1);
+        assert!(!o.items.is_empty());
+        assert!(f.items.iter().any(|i| i.slug == "a-silent-voice"));
         assert!(c.pages > 1 && c.items[0].slug != c2.items[0].slug);
         assert!(r.items.iter().any(|i| i.slug == "one-piece"));
         let a = parse_anime(&proxy.html(&["catalogue", "one-piece", ""]).await.unwrap(), "one-piece");
@@ -500,6 +558,7 @@ mod tests {
         let s = parse_season(&html, "one-piece", "film", "vostfr");
         println!("pages {} recherche {} saisons {} films {}", c.pages, r.items.len(), a.seasons.len(), s.episodes.len());
         assert!(!a.seasons.is_empty() && !s.episodes.is_empty());
+        assert!(s.episodes.iter().any(|e| e.label == "Stampede"));
         let id = s.episodes[0].players[0].id.clone().unwrap();
         let res = proxy.get(&["api", "lien.php"], &[("j", &s.eps_jeton), ("l", &id)]).await.unwrap();
         let link = res.json::<Value>().await.unwrap()["u"].as_str().unwrap().to_owned();

@@ -11,10 +11,10 @@ async function get(path) {
   return res.json();
 }
 
-export const getCatalogue = (q = "", page = 1) =>
+export const getCatalogue = (q = "", page = 1, kind = "") =>
   embeddedProxy
-    ? invoke("catalogue", { q, page })
-    : get(`/api/catalogue?q=${encodeURIComponent(q)}&page=${page}`);
+    ? invoke("catalogue", { q, page, kind })
+    : get(`/api/catalogue?q=${encodeURIComponent(q)}&page=${page}&kind=${kind}`);
 
 export const getAnime = (slug) =>
   embeddedProxy ? invoke("anime", { slug }) : get(`/api/anime/${encodeURIComponent(slug)}/`);
