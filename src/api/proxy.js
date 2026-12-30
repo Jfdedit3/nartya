@@ -34,3 +34,7 @@ export const getFlux = (url) => (embeddedProxy ? invoke("flux", { url }) : Promi
 
 /** `[{ name, releases: [{ slug, title, cover, lang, info, time, state }] }]`, de lundi à dimanche. */
 export const getPlanning = () => (embeddedProxy ? invoke("planning") : get("/api/planning"));
+
+/** `{ base, langs, chapters: [{ number, label, pages }] }` ; une page est à `${base}${chapitre}/${page}.jpg`. */
+export const getScan = (slug, saison, lang) =>
+  embeddedProxy ? invoke("scan", { slug, saison, lang }) : get(`/api/scan/${encodeURIComponent(slug)}/${saison}/${lang}/`);

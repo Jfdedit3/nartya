@@ -1,11 +1,12 @@
 import { useEffect, useState } from "react";
 import { embeddedProxy, getCatalogue } from "@/api/proxy";
 import AnimeCard, { CARD_GRID } from "@/components/AnimeCard";
-import { continueWatching, episodeLabel, useLibrary } from "@/lib/library";
+import { continueWatching, episodeLabel, progressOf, useLibrary } from "@/lib/library";
 
-/** Catalogue ; `kind` : catégorie du site (« Film », « Autres »), vide pour les animes. */
+/** Catalogue ; `kind` : catégorie du site (« Film », « Scans », « Autres »), vide pour les animes. */
 export default function HomePage({ kind = "", title = "Catalogue" }) {
-  const resume = continueWatching(useLibrary()).slice(0, 6);
+  const scans = kind === "Scans";
+  const resume = continueWatching(useLibrary(), scans ? "chapters" : "episodes").slice(0, 6);
   const [q, setQ] = useState("");
   const [items, setItems] = useState([]);
   const [page, setPage] = useState(1);
@@ -47,17 +48,17 @@ export default function HomePage({ kind = "", title = "Catalogue" }) {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 md:px-8">
-      {!q && !kind && resume.length > 0 && (
+      {!q && (!kind || scans) && resume.length > 0 && (
         <section className="mb-10">
           <h2 className="text-xl font-black">Reprendre</h2>
           <div className={`mt-4 ${CARD_GRID}`}>
             {resume.map((e) => (
               <AnimeCard
                 key={e.key}
-                to={`/watch/${e.slug}/${e.saison}/${e.lang}/${e.ep}`}
+                to={e.to}
                 title={e.title}
                 cover={e.cover}
-                progress={e.watched ? 1 : e.duration ? e.time / e.duration : 0}
+                progress={progressOf(e)}
               >
                 <p className="truncate">{e.season} · {episodeLabel(e)}</p>
               </AnimeCard>

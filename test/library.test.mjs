@@ -53,3 +53,17 @@ test("export puis import redonne les mêmes données ; un fichier invalide est r
   assert.equal(lib.importLibrary("pas du json"), false);
   assert.ok(lib.getLibrary().anime.y.favorite);
 });
+
+test("un chapitre lu le reste, et n'apparaît pas dans les épisodes", () => {
+  const scan = {
+    anime: { slug: "x", title: "X", cover: "" }, saison: "scan", season: "Scans", lang: "vf",
+    chapter: { number: 3, label: "Chapitre 3", pages: 10 },
+  };
+  lib.savePage(scan, 10);
+  lib.savePage(scan, 4);
+  const [e] = lib.history(lib.getLibrary(), "chapters");
+  assert.deepEqual([e.page, e.read, e.to, lib.progressOf(e)], [4, true, "/scan/x/scan/vf/3", 1]);
+  assert.equal(lib.history(lib.getLibrary()).length, 0);
+  lib.removeEntry(e);
+  assert.equal(lib.history(lib.getLibrary(), "chapters").length, 0);
+});

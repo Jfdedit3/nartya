@@ -4,6 +4,7 @@ import { embeddedProxy } from "@/api/proxy";
 const LINKS = [
   ["/", "Catalogue"],
   ["/films", "Films"],
+  ["/scans", "Scans"],
   ["/autres", "Autres séries"],
   ["/planning", "Planning"],
   ["/liste", "Ma liste"],

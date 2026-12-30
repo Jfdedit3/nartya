@@ -51,6 +51,7 @@ pub struct Anime {
     cover: String,
     synopsis: String,
     seasons: Vec<SeasonLink>,
+    scans: Vec<SeasonLink>,
 }
 
 #[derive(Serialize)]
@@ -78,6 +79,22 @@ pub struct Season {
     eps_jeton: String,
     langs: Vec<String>,
     episodes: Vec<Episode>,
+}
+
+#[derive(Serialize)]
+pub struct Chapter {
+    number: usize,
+    label: String,
+    /// 0 : chapitre absent du site.
+    pages: usize,
+}
+
+#[derive(Serialize)]
+pub struct Scan {
+    /// Adresse d'une page : `{base}{chapitre}/{page}.jpg`.
+    base: String,
+    langs: Vec<String>,
+    chapters: Vec<Chapter>,
 }
 
 #[derive(Serialize)]
@@ -141,12 +158,21 @@ impl Proxy {
         // Sans catégorie, on montre les animes (films compris) plutôt que les scans, qui n'ont pas
         // d'épisode ; une recherche, elle, porte sur tout.
         match kind {
-            "Film" | "Autres" => query.push(("type[]", kind)),
+            "Film" | "Autres" | "Scans" => query.push(("type[]", kind)),
             _ if q.is_empty() => query.push(("type[]", "Anime")),
             _ => {}
         }
         let res = self.get(&["catalogue", ""], &query).await?;
         res.text().await.map_err(|e| e.to_string())
+    }
+
+    async fn scan(&self, slug: &str, saison: &str, lang: &str) -> Result<Scan, String> {
+        let html = self.html(&["catalogue", slug, saison, lang, ""]).await?;
+        // Le nom du dossier d'images est le titre exact de la page, espaces compris.
+        let folder = decode(first(re!(r#"id="titreOeuvre"[^>]*>([^<]*)<"#), &html).unwrap_or_default());
+        let res = self.get(&["s2", "scans", "get_nb_chap_et_img.php"], &[("oeuvre", &folder)]).await?;
+        let counts = res.json().await.map_err(|e| e.without_url().to_string())?;
+        parse_scan(&html, &folder, &counts)
     }
 
     async fn flux(&self, url: &str) -> Result<Option<Flux>, String> {
@@ -165,6 +191,10 @@ impl Proxy {
 }
 
 fn unesc(s: &str) -> String {
+    decode(s).trim().to_owned()
+}
+
+fn decode(s: &str) -> String {
     s.replace("&quot;", "\"")
         .replace("&#039;", "'")
         .replace("&#39;", "'")
@@ -172,8 +202,6 @@ fn unesc(s: &str) -> String {
         .replace("&gt;", ">")
         .replace("&nbsp;", " ")
         .replace("&amp;", "&")
-        .trim()
-        .to_owned()
 }
 
 fn strip(s: &str) -> String {
@@ -273,12 +301,25 @@ fn parse_anime(html: &str, slug: &str) -> Anime {
     .find(|s| !s.is_empty())
     .unwrap_or_default();
 
+    let scripts = active_scripts(html);
+    Anime {
+        slug: slug.to_owned(),
+        title,
+        cover,
+        synopsis,
+        seasons: parse_panels(&scripts, "Anime", slug),
+        scans: parse_panels(&scripts, "Scan", slug),
+    }
+}
+
+/// Boutons `panneauAnime(…)` ou `panneauScan(…)` d'une fiche.
+fn parse_panels(scripts: &str, kind: &str, slug: &str) -> Vec<SeasonLink> {
     // saison1, saison1hs, film, oav… et vostfr, vf, vf1, va… : on ne filtre pas.
-    let panels = re!(r#"panneauAnime\(\s*"([^"]+)"\s*,\s*"([a-z0-9-]+)/([a-z0-9-]+)/?"\s*\)"#);
+    let panels = re!(r#"panneau(Anime|Scan)\(\s*"([^"]+)"\s*,\s*"([a-z0-9_-]+)/([a-z0-9-]+)/?"\s*\)"#);
     let mut seen = HashSet::new();
     let mut seasons = Vec::new();
-    for m in panels.captures_iter(&active_scripts(html)) {
-        let (name, saison, lang) = (&m[1], &m[2], &m[3]);
+    for m in panels.captures_iter(scripts).filter(|m| &m[1] == kind) {
+        let (name, saison, lang) = (&m[2], &m[3], &m[4]);
         // « nom » : exemple dans un commentaire du site.
         if name == "nom" || !seen.insert((saison.to_owned(), lang.to_owned())) {
             continue;
@@ -290,17 +331,17 @@ fn parse_anime(html: &str, slug: &str) -> Anime {
             path: format!("/catalogue/{slug}/{saison}/{lang}/"),
         });
     }
-    Anime { slug: slug.to_owned(), title, cover, synopsis, seasons }
+    seasons
 }
 
-/// Noms des épisodes, comme le site les construit : `newSPF` pour les titres de films, `newSP`
-/// pour les épisodes spéciaux (« 12.5 »), le reste est numéroté.
-fn episode_labels(html: &str, total: usize) -> Vec<String> {
+/// Noms des épisodes ou des chapitres (`noun`), comme le site les construit : `newSPF` pour les titres de films, `newSP`
+/// pour les spéciaux (« 12.5 », « One Shot »), le reste est numéroté.
+fn labels(html: &str, total: usize, noun: &str) -> Vec<String> {
     let scripts = active_scripts(html);
     // Chaque `resetListe()` repart de zéro : seule la dernière liste compte.
     let list = scripts.rsplit("resetListe();").next().unwrap_or_default();
     let calls = re!(r#"(creerListe|newSPF?|finirListe)\(\s*(?:"([^"]*)"|'([^']*)'|([\d.]+))\s*(?:,\s*(\d+)\s*)?\)"#);
-    let numbered = |n: &str| format!("Épisode {n}");
+    let numbered = |n: &str| format!("{noun} {n}");
     let mut labels = Vec::new();
     let mut specials = 0;
     for m in calls.captures_iter(list) {
@@ -311,7 +352,11 @@ fn episode_labels(html: &str, total: usize) -> Vec<String> {
             "finirListe" => total.saturating_sub(specials),
             kind => {
                 specials += 1;
-                labels.push(if kind == "newSPF" { unesc(value) } else { numbered(value) });
+                labels.push(if kind == "newSPF" || !value.starts_with(|c: char| c.is_ascii_digit()) {
+                    unesc(value)
+                } else {
+                    numbered(value)
+                });
                 continue;
             }
         };
@@ -333,7 +378,7 @@ fn parse_season(html: &str, slug: &str, saison: &str, lang: &str) -> Season {
     let infos: HashMap<String, Value> = json_var(re!(r"(?s)var lecteursInfos = (\{.*?\});"), html);
 
     let count = sources.values().map(Vec::len).max().unwrap_or(0);
-    let episodes = episode_labels(html, count)
+    let episodes = labels(html, count, "Épisode")
         .into_iter()
         .enumerate()
         .map(|(i, label)| Episode {
@@ -365,9 +410,31 @@ fn parse_season(html: &str, slug: &str, saison: &str, lang: &str) -> Season {
         saison: saison.to_owned(),
         lang: lang.to_owned(),
         eps_jeton: first(re!(r#"var epsJeton = "([^"]+)""#), html).unwrap_or_default().to_owned(),
-        langs: json_var(re!(r"var languesDispo = (\[[^\]]*\]);"), html),
+        langs: parse_langs(html),
         episodes,
     }
+}
+
+/// `counts` : chapitre -> nombre de pages. Des chapitres peuvent manquer au milieu.
+fn parse_scan(html: &str, folder: &str, counts: &HashMap<String, Value>) -> Result<Scan, String> {
+    let pages = |n: usize| counts.get(&n.to_string()).and_then(Value::as_u64).unwrap_or(0) as usize;
+    let last = counts.keys().filter_map(|k| k.parse::<usize>().ok()).max().unwrap_or(0);
+    // Borne de sûreté : la liste vient du site.
+    if last == 0 || last > 20_000 {
+        return Err("Ces scans ne sont pas disponibles sur le site pour le moment.".into());
+    }
+    let mut base = reqwest::Url::parse(BASE).map_err(|e| e.to_string())?;
+    base.path_segments_mut().map_err(|_| "adresse invalide")?.extend(["s2", "scans", folder, ""]);
+    let chapters = labels(html, last, "Chapitre")
+        .into_iter()
+        .enumerate()
+        .map(|(i, label)| Chapter { number: i + 1, label, pages: pages(i + 1) })
+        .collect();
+    Ok(Scan { base: base.into(), langs: parse_langs(html), chapters })
+}
+
+fn parse_langs(html: &str) -> Vec<String> {
+    json_var(re!(r"var languesDispo = (\[[^\]]*\]);"), html)
 }
 
 /// Sorties d'anime de la semaine, par jour. Les scans sont écartés.
@@ -428,6 +495,11 @@ pub async fn season(proxy: State<'_, Proxy>, slug: String, saison: String, lang:
 pub async fn lien(proxy: State<'_, Proxy>, jeton: String, id: String) -> Result<Value, String> {
     let res = proxy.get(&["api", "lien.php"], &[("j", &jeton), ("l", &id)]).await?;
     res.json().await.map_err(|e| e.without_url().to_string())
+}
+
+#[tauri::command]
+pub async fn scan(proxy: State<'_, Proxy>, slug: String, saison: String, lang: String) -> Result<Scan, String> {
+    proxy.scan(&slug, &saison, &lang).await
 }
 
 #[tauri::command]
@@ -507,9 +579,25 @@ mod tests {
             creerListe(1, 2);newSP(2.5);
             newSPF("L'été");
             finirListe(3);</script>"#;
-        assert_eq!(episode_labels(html, 6), ["Épisode 1", "Épisode 2", "Épisode 2.5", "L'été", "Épisode 3", "Épisode 4"]);
-        assert_eq!(episode_labels("", 2), ["Épisode 1", "Épisode 2"]);
-        assert_eq!(episode_labels("<script>newSPF('A');newSPF('B')</script>", 1), ["A"]);
+        assert_eq!(labels(html, 6, "Épisode"), ["Épisode 1", "Épisode 2", "Épisode 2.5", "L'été", "Épisode 3", "Épisode 4"]);
+        assert_eq!(labels("", 2, "Épisode"), ["Épisode 1", "Épisode 2"]);
+        assert_eq!(labels("<script>newSPF('A');newSPF('B')</script>", 1, "Épisode"), ["A"]);
+    }
+
+    #[test]
+    fn scans_chapitres_et_dossier() {
+        let html = r#"<script>panneauAnime("S1", "saison1/vf"); panneauScan("Scans (noir)", "scan_noir-et-blanc/vf");</script>"#;
+        let a = parse_anime(html, "x");
+        assert_eq!((a.seasons.len(), a.scans.len(), a.scans[0].saison.as_str()), (1, 1, "scan_noir-et-blanc"));
+
+        let list = r#"<script>resetListe();creerListe(1, 2);newSP("One Shot");finirListe(3);</script>"#;
+        let counts = serde_json::from_str(r#"{"1":10,"3":5,"4":8}"#).unwrap();
+        let s = parse_scan(list, "A & B ", &counts).unwrap();
+        assert_eq!(s.base, "https://anime-sama.tv/s2/scans/A%20&%20B%20/");
+        let got: Vec<_> = s.chapters.iter().map(|c| (c.label.as_str(), c.pages)).collect();
+        assert_eq!(got, [("Chapitre 1", 10), ("Chapitre 2", 0), ("One Shot", 5), ("Chapitre 3", 8)]);
+        let missing = serde_json::from_str(r#"{"error":"not found"}"#).unwrap();
+        assert!(parse_scan(list, "x", &missing).is_err());
     }
 
     #[test]
@@ -551,6 +639,8 @@ mod tests {
         assert!(c.pages > 1 && c.items[0].slug != c2.items[0].slug);
         assert!(r.items.iter().any(|i| i.slug == "one-piece"));
         let a = parse_anime(&proxy.html(&["catalogue", "one-piece", ""]).await.unwrap(), "one-piece");
+        let scan = proxy.scan("bleach", "scan", "vf").await.unwrap();
+        assert!(scan.base.ends_with("Bleach%20/") && scan.chapters.len() > 600 && scan.chapters[0].pages > 10);
         let days = parse_planning(&proxy.html(&["planning", ""]).await.unwrap());
         assert!(days.len() == 7 && days.iter().flat_map(|d| &d.releases).all(|r| !r.title.is_empty()));
         println!("planning {}", days.iter().map(|d| d.releases.len()).sum::<usize>());

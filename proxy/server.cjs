@@ -15,7 +15,8 @@ async function fetchHtml(path) {
   return res.text();
 }
 
-const unesc = (s) => String(s || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#039;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ").trim();
+const decode = (s) => String(s || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#039;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ");
+const unesc = (s) => decode(s).trim();
 const strip = (s) => unesc(String(s || "").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
 
 function parseCatalogue(html, page) {
@@ -56,22 +57,28 @@ async function anime(slug) {
   const synopsis = strip((html.match(/id="synopsis"[^>]*>([\s\S]*?)<\/div>/i) || [])[1] || "")
     || strip((html.match(/class="[^"]*synopsis[^"]*"[^>]*>([\s\S]*?)<\/div>/i) || [])[1] || "");
   // saison1, saison1hs, film, oav… et vostfr, vf, vf1, va… : la source en ajoute, on ne filtre pas.
-  const seasons = [];
-  const seen = new Set();
-  for (const m of activeScripts(html).matchAll(/panneauAnime\(\s*"([^"]+)"\s*,\s*"([a-z0-9-]+\/[a-z0-9-]+)\/?"\s*\)/g)) {
-    if (m[1] === "nom") continue; // exemple dans un commentaire du template
-    const key = m[2];
-    if (seen.has(key)) continue;
-    seen.add(key);
-    const [saison, lang] = m[2].split("/");
-    seasons.push({ name: m[1], saison, lang, path: `/catalogue/${slug}/${saison}/${lang}/` });
-  }
-  return { slug, title, cover: banner, synopsis, seasons };
+  const scripts = activeScripts(html);
+  return { slug, title, cover: banner, synopsis, seasons: panels(scripts, "Anime", slug), scans: panels(scripts, "Scan", slug) };
 }
 
-// Noms des épisodes, comme le site les construit : `newSPF` pour les titres de films, `newSP`
-// pour les épisodes spéciaux (« 12.5 »), le reste est numéroté.
-function episodeLabels(html, total) {
+// Boutons `panneauAnime(…)` ou `panneauScan(…)` d'une fiche.
+function panels(scripts, kind, slug) {
+  const seasons = [];
+  const seen = new Set();
+  for (const m of scripts.matchAll(/panneau(Anime|Scan)\(\s*"([^"]+)"\s*,\s*"([a-z0-9_-]+\/[a-z0-9-]+)\/?"\s*\)/g)) {
+    if (m[1] !== kind || m[2] === "nom") continue; // exemple dans un commentaire du template
+    const key = m[3];
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const [saison, lang] = m[3].split("/");
+    seasons.push({ name: unesc(m[2]), saison, lang, path: `/catalogue/${slug}/${saison}/${lang}/` });
+  }
+  return seasons;
+}
+
+// Noms des épisodes ou des chapitres (`noun`), comme le site les construit : `newSPF` pour les titres de films, `newSP`
+// pour les spéciaux (« 12.5 », « One Shot »), le reste est numéroté.
+function makeLabels(html, total, noun) {
   const list = activeScripts(html).split("resetListe();").pop();
   const labels = [];
   let specials = 0;
@@ -79,13 +86,13 @@ function episodeLabels(html, total) {
     const value = m[2] ?? m[3] ?? m[4];
     if (m[1].startsWith("newSP")) {
       specials++;
-      labels.push(m[1] === "newSPF" ? unesc(value) : `Épisode ${value}`);
+      labels.push(m[1] === "newSPF" || !/^\d/.test(value) ? unesc(value) : `${noun} ${value}`);
       continue;
     }
     const end = m[1] === "creerListe" ? Number(m[5] || 0) : total - specials;
-    for (let n = Number(value) || 1; n <= end && labels.length < total; n++) labels.push(`Épisode ${n}`);
+    for (let n = Number(value) || 1; n <= end && labels.length < total; n++) labels.push(`${noun} ${n}`);
   }
-  while (labels.length < total) labels.push(`Épisode ${labels.length + 1}`);
+  while (labels.length < total) labels.push(`${noun} ${labels.length + 1}`);
   return labels.slice(0, total);
 }
 
@@ -102,7 +109,7 @@ async function season(slug, saison, lang) {
   const epsJeton = (html.match(/var epsJeton = "([^"]+)"/) || [])[1] || "";
   const arrays = Object.entries(eps).sort((a, b) => Number(a[0].slice(3)) - Number(b[0].slice(3)));
   const count = Math.max(0, ...arrays.map(([, arr]) => arr.length));
-  const episodes = episodeLabels(html, count).map((label, i) => ({
+  const episodes = makeLabels(html, count, "Épisode").map((label, i) => ({
     number: i + 1,
     label,
     players: arrays.map(([key, arr], pi) => {
@@ -117,6 +124,19 @@ async function season(slug, saison, lang) {
   let langs = [];
   try { langs = JSON.parse((html.match(/var languesDispo = (\[[^\]]*\]);/) || [])[1] || "[]"); } catch {}
   return { slug, saison, lang, epsJeton, langs, episodes };
+}
+
+async function scan(slug, saison, lang) {
+  const html = await fetchHtml(`/catalogue/${slug}/${saison}/${lang}/`);
+  // Le nom du dossier d'images est le titre exact de la page, espaces compris.
+  const folder = encodeURIComponent(decode((html.match(/id="titreOeuvre"[^>]*>([^<]*)</) || [])[1]));
+  const counts = JSON.parse(await fetchHtml(`/s2/scans/get_nb_chap_et_img.php?oeuvre=${folder}`));
+  const last = Math.max(0, ...Object.keys(counts).map((k) => parseInt(k, 10) || 0));
+  if (!last || last > 20000) throw new Error("Ces scans ne sont pas disponibles sur le site pour le moment.");
+  let langs = [];
+  try { langs = JSON.parse((html.match(/var languesDispo = (\[[^\]]*\]);/) || [])[1] || "[]"); } catch {}
+  const chapters = makeLabels(html, last, "Chapitre").map((label, i) => ({ number: i + 1, label, pages: Number(counts[i + 1]) || 0 }));
+  return { base: `${BASE}/s2/scans/${folder}/`, langs, chapters };
 }
 
 // Sorties d'anime de la semaine, par jour. Les scans sont écartés.
@@ -158,7 +178,7 @@ const server = http.createServer(async (req, res) => {
       const query = new URLSearchParams({ search, page: String(page) });
       // Sans catégorie : les animes plutôt que les scans, sans épisode ; une recherche porte sur tout.
       const kind = url.searchParams.get("kind");
-      if (kind === "Film" || kind === "Autres") query.set("type[]", kind);
+      if (kind === "Film" || kind === "Autres" || kind === "Scans") query.set("type[]", kind);
       else if (!search) query.set("type[]", "Anime");
       return res.end(JSON.stringify(parseCatalogue(await fetchHtml(`/catalogue/?${query}`), page)));
     }
@@ -166,6 +186,8 @@ const server = http.createServer(async (req, res) => {
     if (a) return res.end(JSON.stringify(await anime(a[1])));
     const s = url.pathname.match(/^\/api\/anime\/([\w.-]+)\/([a-z0-9-]+)\/([a-z0-9-]+)\/?$/);
     if (s) return res.end(JSON.stringify(await season(s[1], s[2], s[3])));
+    const sc = url.pathname.match(/^\/api\/scan\/([\w.-]+)\/([a-z0-9_-]+)\/([a-z0-9-]+)\/?$/);
+    if (sc) return res.end(JSON.stringify(await scan(sc[1], sc[2], sc[3])));
     if (url.pathname === "/api/planning") return res.end(JSON.stringify(await planning()));
     if (url.pathname === "/api/lien") return res.end(JSON.stringify(await lien(url.searchParams.get("j") || "", url.searchParams.get("l") || "")));
     res.statusCode = 404; res.end(JSON.stringify({ error: "not found" }));

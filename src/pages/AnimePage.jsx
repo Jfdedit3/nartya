@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Link, useParams } from "react-router-dom";
-import { getAnime, getSeason } from "@/api/proxy";
+import { Link, useNavigate, useParams } from "react-router-dom";
+import { getAnime, getScan, getSeason } from "@/api/proxy";
 import { STATUSES, episodeKey, getLibrary, history, setStatus, toggleFavorite, useLibrary } from "@/lib/library";
 
 export default function AnimePage() {
   const { slug } = useParams();
+  const navigate = useNavigate();
   const library = useLibrary();
+  const [scan, setScan] = useState(null); // { link, chapters, error }
   const [anime, setAnime] = useState(null);
   const [season, setSeason] = useState(null);
   const [data, setData] = useState(null); // null : en cours de chargement
@@ -39,6 +41,7 @@ export default function AnimePage() {
     setAnime(null);
     setSeason(null);
     setData(null);
+    setScan(null);
     setError("");
     setSeasonError("");
     getAnime(slug)
@@ -53,6 +56,17 @@ export default function AnimePage() {
       })
       .catch((e) => id === request.current && setError(String(e.message || e)));
   }, [slug, openSeason]);
+
+  const openScan = async (link) => {
+    setScan({ link });
+    // Une autre fiche ou un autre scan a pu être ouvert entre-temps.
+    const done = (result) => setScan((now) => (now?.link === link ? { link, ...result } : now));
+    try {
+      done({ chapters: (await getScan(slug, link.saison, link.lang)).chapters });
+    } catch (e) {
+      done({ error: String(e.message || e) });
+    }
+  };
 
   if (error) return <div className="mx-auto max-w-4xl px-4 py-10 text-red-400">{error}</div>;
   if (!anime) return <div className="mx-auto max-w-4xl px-4 py-10 text-muted">Chargement…</div>;
@@ -89,8 +103,8 @@ export default function AnimePage() {
       </div>
       {anime.synopsis && <p className="mt-4 leading-relaxed text-muted">{anime.synopsis}</p>}
 
-      <h2 className="mt-8 text-lg font-bold">Saisons</h2>
-      {anime.seasons.length === 0 && <p className="mt-3 text-muted">Aucune saison disponible pour le moment.</p>}
+      {anime.seasons.length > 0 && <h2 className="mt-8 text-lg font-bold">Saisons</h2>}
+      {anime.seasons.length === 0 && anime.scans.length === 0 && <p className="mt-3 text-muted">Aucune saison disponible pour le moment.</p>}
       <div className="mt-3 flex flex-wrap gap-2">
         {anime.seasons.map((s) => (
           <button
@@ -144,6 +158,75 @@ export default function AnimePage() {
           )}
         </>
       )}
+
+      {anime.scans.length > 0 && (
+        <>
+          <h2 className="mt-8 text-lg font-bold">Scans</h2>
+          <div className="mt-3 flex flex-wrap gap-2">
+            {anime.scans.map((s) => (
+              <button
+                key={s.path}
+                onClick={() => openScan(s)}
+                className={`rounded-lg px-3 py-2 text-sm font-semibold ${scan?.link === s ? "bg-primary text-primary-fg" : "border border-border bg-surface hover:border-primary"}`}
+              >
+                {s.name}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      {scan && !scan.chapters && (
+        <p className={`mt-3 ${scan.error ? "text-red-400" : "text-muted"}`}>{scan.error || "Chargement…"}</p>
+      )}
+      {scan?.chapters && (
+        <ChapterPicker
+          chapters={scan.chapters}
+          entries={history(library, "chapters").filter((e) => e.slug === slug && e.saison === scan.link.saison)}
+          onOpen={(n) => navigate(`/scan/${slug}/${scan.link.saison}/${scan.link.lang}/${n}`)}
+        />
+      )}
+    </div>
+  );
+}
+
+/** Choix du chapitre. `entries` : chapitres déjà ouverts, du plus récent au plus ancien. */
+function ChapterPicker({ chapters, entries, onOpen }) {
+  const [filter, setFilter] = useState("");
+  const known = new Map(entries.map((e) => [e.ep, e]));
+  const last = entries[0];
+  const shown = chapters.filter((c) => c.pages > 0 && c.label.toLowerCase().includes(filter.trim().toLowerCase()));
+
+  return (
+    <div className="mt-4">
+      <div className="flex flex-wrap gap-2">
+        <button
+          onClick={() => onOpen(last?.ep || chapters.find((c) => c.pages > 0).number)}
+          className="rounded-lg bg-primary px-4 py-2 text-sm font-bold text-primary-fg"
+        >
+          {last ? `Reprendre : ${last.label}, page ${last.page}` : "Commencer la lecture"}
+        </button>
+        <input
+          value={filter}
+          onChange={(e) => setFilter(e.target.value)}
+          placeholder="Chercher un chapitre…"
+          className="rounded-lg border border-border bg-surface px-3 py-2 text-sm outline-none focus:border-primary"
+        />
+      </div>
+      <div className="mt-3 grid max-h-96 grid-cols-2 gap-2 overflow-y-auto pr-1 sm:grid-cols-4 md:grid-cols-6">
+        {shown.map((c) => {
+          const entry = known.get(c.number);
+          return (
+            <button
+              key={c.number}
+              onClick={() => onOpen(c.number)}
+              className={`rounded-lg border bg-surface px-2 py-2 text-sm font-semibold hover:border-primary ${entry?.read ? "border-primary/50 text-muted" : entry ? "border-primary" : "border-border"}`}
+            >
+              {entry?.read && "✓ "}
+              {c.label}
+            </button>
+          );
+        })}
+      </div>
     </div>
   );
 }

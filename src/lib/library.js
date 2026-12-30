@@ -11,8 +11,9 @@ const empty = () => ({
   version: 1,
   anime: {}, // slug -> { title, cover, favorite, status, at }
   episodes: {}, // slug/saison/épisode -> { lang, season, label, time, duration, played, counted, watched, at }
+  chapters: {}, // slug/scan/chapitre -> { lang, season, label, page, pages, read, at }
   stats: { seconds: 0, nights: 0, days: {}, seasons: {} },
-  settings: { autoNext: true, lang: "vostfr", volume: 1, speed: 1 },
+  settings: { autoNext: true, lang: "vostfr", volume: 1, speed: 1, scanMode: "scroll" },
 });
 
 const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
@@ -27,6 +28,7 @@ export function normalize(raw) {
     version: 1,
     anime: objects(raw.anime),
     episodes: objects(raw.episodes),
+    chapters: objects(raw.chapters),
     stats: {
       seconds: Number(stats.seconds) || 0,
       nights: Number(stats.nights) || 0,
@@ -130,6 +132,19 @@ export function saveProgress(context, { time, duration, played }, now = new Date
   });
 }
 
+/** Page atteinte ; le chapitre est lu à la dernière, et le reste ensuite. */
+export function savePage({ anime, saison, season, lang, chapter }, page) {
+  update((s) => {
+    const key = episodeKey(anime.slug, saison, chapter.number);
+    const read = s.chapters[key]?.read || page >= chapter.pages;
+    const entry = { lang, season, label: chapter.label, page, pages: chapter.pages, read, at: Date.now() };
+    const status = s.anime[anime.slug]?.status;
+    return patchAnime({ ...s, chapters: { ...s.chapters, [key]: entry } }, anime, {
+      status: !status || status === "todo" ? "doing" : status,
+    });
+  });
+}
+
 /** Où reprendre : 0 si l'épisode est fini ou à peine commencé. */
 export function resumeAt(entry) {
   if (!entry?.time || entry.time < 10) return 0;
@@ -140,34 +155,43 @@ export function resumeAt(entry) {
 export const episodeLabel = (entry) => entry.label || `Épisode ${entry.ep}`;
 
 /** Historique, du plus récent au plus ancien. */
-export function history(library) {
-  return Object.entries(library.episodes)
+export function history(library, kind = "episodes") {
+  const route = kind === "chapters" ? "scan" : "watch";
+  return Object.entries(library[kind])
     .map(([key, entry]) => {
       const [slug, saison, ep] = key.split("/");
-      return { key, slug, saison, ep: Number(ep), ...library.anime[slug], ...entry };
+      const to = `/${route}/${slug}/${saison}/${entry.lang}/${ep}`;
+      return { key, kind, slug, saison, ep: Number(ep), to, ...library.anime[slug], ...entry };
     })
     .sort((a, b) => b.at - a.at);
 }
 
-/** Dernier épisode ouvert de chaque anime non terminé. */
-export function continueWatching(library) {
+/** Avancement de 0 à 1. */
+export function progressOf(e) {
+  if (e.watched || e.read) return 1;
+  if (e.kind === "chapters") return e.page / e.pages;
+  return e.duration ? e.time / e.duration : 0;
+}
+
+/** Dernier épisode (ou chapitre) ouvert de chaque anime non terminé. */
+export function continueWatching(library, kind) {
   const seen = new Set();
-  return history(library).filter((e) => {
+  return history(library, kind).filter((e) => {
     if (seen.has(e.slug)) return false;
     seen.add(e.slug);
     return library.anime[e.slug]?.status !== "done";
   });
 }
 
-export function removeEpisode(key) {
+export function removeEntry({ kind, key }) {
   update((s) => {
-    const episodes = { ...s.episodes };
-    delete episodes[key];
-    return { ...s, episodes };
+    const entries = { ...s[kind] };
+    delete entries[key];
+    return { ...s, [kind]: entries };
   });
 }
 
-export const clearHistory = () => update((s) => ({ ...s, episodes: {} }));
+export const clearHistory = () => update((s) => ({ ...s, episodes: {}, chapters: {} }));
 
 export const exportLibrary = () => JSON.stringify(state, null, 2);
 

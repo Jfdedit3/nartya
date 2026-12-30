@@ -1,6 +1,6 @@
 [package]
 name = "nartya-local"
-version = "1.3.0"
+version = "1.4.0"
 description = "Nartya Local"
 authors = ["Jfdedit3"]
 edition = "2021"
