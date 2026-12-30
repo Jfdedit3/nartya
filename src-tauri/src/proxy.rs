@@ -48,6 +48,8 @@ pub struct SeasonLink {
 pub struct Anime {
     slug: String,
     title: String,
+    /// Autres titres de l'œuvre.
+    alts: Vec<String>,
     cover: String,
     synopsis: String,
     seasons: Vec<SeasonLink>,
@@ -152,7 +154,7 @@ impl Proxy {
         Ok(res)
     }
 
-    async fn catalogue_html(&self, q: &str, page: usize, kind: &str) -> Result<String, String> {
+    async fn catalogue_html(&self, q: &str, page: usize, kind: &str, vf: bool) -> Result<String, String> {
         let page = page.to_string();
         let mut query = vec![("search", q), ("page", page.as_str())];
         // Sans catégorie, on montre les animes (films compris) plutôt que les scans, qui n'ont pas
@@ -161,6 +163,9 @@ impl Proxy {
             "Film" | "Autres" | "Scans" => query.push(("type[]", kind)),
             _ if q.is_empty() => query.push(("type[]", "Anime")),
             _ => {}
+        }
+        if vf {
+            query.push(("langue[]", "VF"));
         }
         let res = self.get(&["catalogue", ""], &query).await?;
         res.text().await.map_err(|e| e.to_string())
@@ -305,6 +310,9 @@ fn parse_anime(html: &str, slug: &str) -> Anime {
     Anime {
         slug: slug.to_owned(),
         title,
+        alts: first(re!(r#"id="titreAlter"[^>]*>([^<]*)<"#), html)
+            .map(|s| s.split(',').map(unesc).filter(|s| !s.is_empty()).collect())
+            .unwrap_or_default(),
         cover,
         synopsis,
         seasons: parse_panels(&scripts, "Anime", slug),
@@ -473,9 +481,9 @@ fn parse_planning(html: &str) -> Vec<Day> {
 }
 
 #[tauri::command]
-pub async fn catalogue(proxy: State<'_, Proxy>, q: String, page: usize, kind: String) -> Result<Catalogue, String> {
+pub async fn catalogue(proxy: State<'_, Proxy>, q: String, page: usize, kind: String, vf: bool) -> Result<Catalogue, String> {
     let page = page.max(1);
-    let html = proxy.catalogue_html(q.trim(), page, &kind).await?;
+    let html = proxy.catalogue_html(q.trim(), page, &kind, vf).await?;
     Ok(parse_catalogue(&html, page))
 }
 
@@ -532,11 +540,12 @@ mod tests {
 
     #[test]
     fn anime_garde_films_oav_et_langues() {
-        let html = r#"<title>X | Anime-Sama - Streaming</title><div id="synopsis"><p>Un  <b>texte</b></p></div>
+        let html = r#"<title>X | Anime-Sama - Streaming</title><p id="titreAlter" class="a">Y &amp; Z, W</p><div id="synopsis"><p>Un  <b>texte</b></p></div>
             <script>/* panneauAnime("nom", "saison1/vostfr"); */ panneauAnime("S1", "saison1/vostfr"); panneauAnime("S1", "saison1/vostfr");
             panneauAnime("HS", "saison1hs/vf1"); panneauAnime("Films", "film/vf"); panneauAnime("nom", "url");</script>"#;
         let a = parse_anime(html, "x");
         assert_eq!((a.title.as_str(), a.synopsis.as_str()), ("X", "Un texte"));
+        assert_eq!(a.alts, ["Y & Z", "W"]);
         let paths: Vec<_> = a.seasons.iter().map(|s| s.path.as_str()).collect();
         assert_eq!(paths, ["/catalogue/x/saison1/vostfr/", "/catalogue/x/saison1hs/vf1/", "/catalogue/x/film/vf/"]);
     }
@@ -629,11 +638,11 @@ mod tests {
     #[ignore]
     async fn site_reel() {
         let proxy = Proxy::new().unwrap();
-        let c = parse_catalogue(&proxy.catalogue_html("", 1, "").await.unwrap(), 1);
-        let c2 = parse_catalogue(&proxy.catalogue_html("", 2, "").await.unwrap(), 2);
-        let r = parse_catalogue(&proxy.catalogue_html("one piece", 1, "").await.unwrap(), 1);
-        let f = parse_catalogue(&proxy.catalogue_html("silent", 1, "Film").await.unwrap(), 1);
-        let o = parse_catalogue(&proxy.catalogue_html("", 1, "Autres").await.unwrap(), 1);
+        let c = parse_catalogue(&proxy.catalogue_html("", 1, "", false).await.unwrap(), 1);
+        let c2 = parse_catalogue(&proxy.catalogue_html("", 2, "", false).await.unwrap(), 2);
+        let r = parse_catalogue(&proxy.catalogue_html("one piece", 1, "", false).await.unwrap(), 1);
+        let f = parse_catalogue(&proxy.catalogue_html("silent", 1, "Film", true).await.unwrap(), 1);
+        let o = parse_catalogue(&proxy.catalogue_html("", 1, "Autres", false).await.unwrap(), 1);
         assert!(!o.items.is_empty());
         assert!(f.items.iter().any(|i| i.slug == "a-silent-voice"));
         assert!(c.pages > 1 && c.items[0].slug != c2.items[0].slug);

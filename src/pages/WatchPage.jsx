@@ -2,7 +2,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link, useParams, useNavigate } from "react-router-dom";
 import { getAnime, getFlux, getSeason, resolveLien } from "@/api/proxy";
 import VideoPlayer from "@/components/VideoPlayer";
-import { episodeKey, openEpisode, resumeAt, saveProgress, setWatched, useLibrary } from "@/lib/library";
+import { findSegments } from "@/lib/skip";
+import { episodeKey, openEpisode, resumeAt, saveProgress, setSetting, setWatched, useLibrary } from "@/lib/library";
 
 // Seules les adresses web sont chargées dans l'iframe.
 const webUrl = (u) => (/^(https?:)?\/\//i.test(u || "") ? u : "");
@@ -62,6 +63,11 @@ export default function WatchPage() {
 
   const onProgress = useCallback((progress) => context && saveProgress(context, progress), [context]);
 
+  const getSegments = useCallback(
+    (duration) => findSegments({ anime, saison, episodes: season.episodes, ep: Number(ep), duration }, getSeason),
+    [anime, saison, season, ep],
+  );
+
   const episode = season?.episodes?.[Number(ep) - 1];
   // Le lecteur choisi peut manquer sur l'épisode suivant : on retombe alors sur le premier.
   const active = episode?.players?.[player] ? player : 0;
@@ -113,7 +119,11 @@ export default function WatchPage() {
           season.langs.map((l) => (
             <button
               key={l}
-              onClick={() => l !== lang && goTo(ep, l)}
+              onClick={() => {
+                // Ce choix devient la langue préférée.
+                setSetting("lang", l);
+                if (l !== lang) goTo(ep, l);
+              }}
               className={`rounded px-2 py-1 text-xs font-bold ${l === lang ? "bg-primary text-primary-fg" : "border border-border bg-surface hover:border-primary"}`}
             >
               {l.toUpperCase()}
@@ -137,6 +147,7 @@ export default function WatchPage() {
             screen={screen}
             startAt={resumeAt(entry)}
             onProgress={onProgress}
+            getSegments={getSegments}
             onNext={next}
             onEnded={library.settings.autoNext ? next : undefined}
           />

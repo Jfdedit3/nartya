@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
-import { getLibrary, setSetting } from "@/lib/library";
+import { getLibrary, setSetting, useLibrary } from "@/lib/library";
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
@@ -14,14 +14,15 @@ const clock = (seconds) => {
 
 /**
  * Lecteur de l'app. `onError` : flux illisible, à la page de proposer autre chose.
+ * `getSegments(durée)` : promesse des génériques à passer.
  * `screen` : ref de l'élément à mettre en plein écran ; il doit survivre au changement d'épisode.
  */
-export default function VideoPlayer({ src, hls: isHls, startAt = 0, screen, onError, onNext, onProgress, onEnded }) {
+export default function VideoPlayer({ src, hls: isHls, startAt = 0, screen, onError, onNext, onProgress, onEnded, getSegments }) {
   const box = useRef(null);
   const video = useRef(null);
   const hls = useRef(null);
   const hideTimer = useRef(0);
-  const latest = useRef({ onError, onProgress });
+  const latest = useRef({ onError, onProgress, getSegments });
   const startRef = useRef(startAt); // position de départ, lue une seule fois
   const settings = useRef(getLibrary().settings);
   const played = useRef({ last: null, seconds: 0 });
@@ -36,14 +37,19 @@ export default function VideoPlayer({ src, hls: isHls, startAt = 0, screen, onEr
   const [levels, setLevels] = useState([]);
   const [level, setLevel] = useState(-1); // -1 : automatique
   const [idle, setIdle] = useState(false);
+  const { autoSkip } = useLibrary().settings;
+  const [segments, setSegments] = useState([]);
+  const [notice, setNotice] = useState(false);
+  const skipped = useRef(new Set()); // chaque générique n'est sauté qu'une fois : on peut revenir le voir
+  const current = segments.find((s) => time >= s.start && time < s.end - 1);
 
   useEffect(() => {
-    latest.current = { onError, onProgress };
-  }, [onError, onProgress]);
+    latest.current = { onError, onProgress, getSegments };
+  }, [onError, onProgress, getSegments]);
 
   // Enregistre la position et le temps réellement regardé depuis la dernière fois.
-  const report = useCallback((el) => {
-    if (!el || !played.current.seconds) return;
+  const report = useCallback((el, force = false) => {
+    if (!el || (!played.current.seconds && !force)) return;
     latest.current.onProgress?.({ time: el.currentTime, duration: el.duration, played: played.current.seconds });
     played.current.seconds = 0;
   }, []);
@@ -102,6 +108,37 @@ export default function VideoPlayer({ src, hls: isHls, startAt = 0, screen, onEr
       player.destroy();
     };
   }, [src, isHls, report]);
+
+  useEffect(() => {
+    if (!duration) return;
+    let stale = false;
+    latest.current
+      .getSegments?.(duration)
+      .then((found) => !stale && setSegments(found))
+      .catch(() => {}); // service injoignable : la lecture continue sans saut
+    return () => {
+      stale = true;
+    };
+  }, [duration]);
+
+  const skip = useCallback((segment) => {
+    const el = video.current;
+    skipped.current.add(segment.type);
+    // Un générique qui va jusqu'au bout laisse la vidéo finir : l'épisode suivant s'enchaîne.
+    el.currentTime = Math.min(segment.end, el.duration - 0.3);
+  }, []);
+
+  useEffect(() => {
+    if (!current || !autoSkip || !playing || skipped.current.has(current.type)) return;
+    skip(current);
+    setNotice(true);
+  }, [current, autoSkip, playing, skip]);
+
+  useEffect(() => {
+    if (!notice) return;
+    const timer = setTimeout(() => setNotice(false), 2500);
+    return () => clearTimeout(timer);
+  }, [notice]);
 
   const wake = useCallback(() => {
     setIdle(false);
@@ -174,7 +211,7 @@ export default function VideoPlayer({ src, hls: isHls, startAt = 0, screen, onEr
         }}
         onSeeking={() => (played.current.last = null)}
         onEnded={(e) => {
-          report(e.target);
+          report(e.target, true);
           onEnded?.();
         }}
         onPlaying={() => setWaiting(false)}
@@ -204,6 +241,19 @@ export default function VideoPlayer({ src, hls: isHls, startAt = 0, screen, onEr
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
           <div className="h-12 w-12 animate-spin rounded-full border-4 border-white/20 border-t-primary" />
         </div>
+      )}
+      {notice ? (
+        <p className="pointer-events-none absolute bottom-24 right-4 rounded-lg bg-black/70 px-4 py-2 text-sm font-semibold">Générique passé</p>
+      ) : (
+        current && (
+          <button
+            type="button"
+            onClick={() => skip(current)}
+            className="absolute bottom-24 right-4 z-10 rounded-lg bg-primary px-4 py-2 text-sm font-bold text-primary-fg"
+          >
+            Passer le générique
+          </button>
+        )
       )}
       <div
         className={`absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/90 to-transparent px-4 pb-3 pt-10 transition-opacity ${hidden ? "pointer-events-none opacity-0" : ""}`}

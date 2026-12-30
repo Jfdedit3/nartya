@@ -13,7 +13,7 @@ const empty = () => ({
   episodes: {}, // slug/saison/épisode -> { lang, season, label, time, duration, played, counted, watched, at }
   chapters: {}, // slug/scan/chapitre -> { lang, season, label, page, pages, read, at }
   stats: { seconds: 0, nights: 0, days: {}, seasons: {} },
-  settings: { autoNext: true, lang: "vostfr", volume: 1, speed: 1, scanMode: "scroll" },
+  settings: { autoNext: true, lang: "vostfr", volume: 1, speed: 1, scanMode: "scroll", vfOnly: false, autoSkip: true },
 });
 
 const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
@@ -82,6 +82,10 @@ export const setStatus = (anime, status) => update((s) => patchAnime(s, anime, {
 
 export const setSetting = (name, value) =>
   update((s) => ({ ...s, settings: { ...s.settings, [name]: value } }));
+
+/** Langue à ouvrir : celle voulue (« vf » accepte vf1, vf2…), sinon celle déjà chargée. */
+export const pickLang = (langs, wanted, current) =>
+  langs.find((l) => l === wanted) || langs.find((l) => l.replace(/\d+$/, "") === wanted) || current;
 
 function patchEpisode(s, { anime, saison, season, lang, ep, label, total }, patch) {
   const key = episodeKey(anime.slug, saison, ep);

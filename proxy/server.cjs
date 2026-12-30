@@ -58,7 +58,8 @@ async function anime(slug) {
     || strip((html.match(/class="[^"]*synopsis[^"]*"[^>]*>([\s\S]*?)<\/div>/i) || [])[1] || "");
   // saison1, saison1hs, film, oav… et vostfr, vf, vf1, va… : la source en ajoute, on ne filtre pas.
   const scripts = activeScripts(html);
-  return { slug, title, cover: banner, synopsis, seasons: panels(scripts, "Anime", slug), scans: panels(scripts, "Scan", slug) };
+  const alts = ((html.match(/id="titreAlter"[^>]*>([^<]*)</) || [])[1] || "").split(",").map(unesc).filter(Boolean);
+  return { slug, title, alts, cover: banner, synopsis, seasons: panels(scripts, "Anime", slug), scans: panels(scripts, "Scan", slug) };
 }
 
 // Boutons `panneauAnime(…)` ou `panneauScan(…)` d'une fiche.
@@ -180,6 +181,7 @@ const server = http.createServer(async (req, res) => {
       const kind = url.searchParams.get("kind");
       if (kind === "Film" || kind === "Autres" || kind === "Scans") query.set("type[]", kind);
       else if (!search) query.set("type[]", "Anime");
+      if (url.searchParams.get("vf") === "true") query.set("langue[]", "VF");
       return res.end(JSON.stringify(parseCatalogue(await fetchHtml(`/catalogue/?${query}`), page)));
     }
     const a = url.pathname.match(/^\/api\/anime\/([\w.-]+)\/$/);

@@ -41,6 +41,18 @@ export default function SettingsPage() {
         />
         Lancer l'épisode suivant automatiquement
       </label>
+      <label className={`${box} cursor-pointer`}>
+        <input
+          type="checkbox"
+          checked={settings.autoSkip}
+          onChange={(e) => setSetting("autoSkip", e.target.checked)}
+          className="accent-primary"
+        />
+        <span>
+          Passer les génériques automatiquement
+          <span className="block text-xs text-muted">Horaires fournis par AniList et AniSkip, quand ils existent. Désactivé : un bouton le propose.</span>
+        </span>
+      </label>
       <div className={box}>
         <span className="mr-auto">Langue préférée</span>
         {["vostfr", "vf"].map((lang) => (

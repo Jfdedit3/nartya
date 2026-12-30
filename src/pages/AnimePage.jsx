@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { getAnime, getScan, getSeason } from "@/api/proxy";
-import { STATUSES, episodeKey, getLibrary, history, setStatus, toggleFavorite, useLibrary } from "@/lib/library";
+import { STATUSES, episodeKey, getLibrary, history, pickLang, setSetting, setStatus, toggleFavorite, useLibrary } from "@/lib/library";
 
 export default function AnimePage() {
   const { slug } = useParams();
@@ -24,8 +24,8 @@ export default function AnimePage() {
       try {
         let next = await getSeason(slug, s.saison, lang || s.lang);
         // Langue préférée, si la saison l'a.
-        const wanted = getLibrary().settings.lang;
-        if (!lang && next.lang !== wanted && next.langs.includes(wanted)) {
+        const wanted = pickLang(next.langs, getLibrary().settings.lang, next.lang);
+        if (!lang && next.lang !== wanted) {
           next = await getSeason(slug, s.saison, wanted).catch(() => next);
         }
         if (id === request.current) setData(next);
@@ -51,7 +51,7 @@ export default function AnimePage() {
         // On rouvre la dernière saison regardée, sinon la seule disponible.
         const last = history(getLibrary()).find((e) => e.slug === slug);
         const resumed = next.seasons.find((s) => s.saison === last?.saison);
-        if (resumed) openSeason(resumed, last.lang);
+        if (resumed) openSeason(resumed);
         else if (next.seasons.length === 1) openSeason(next.seasons[0]);
       })
       .catch((e) => id === request.current && setError(String(e.message || e)));
@@ -124,7 +124,11 @@ export default function AnimePage() {
             {langs.map((lang) => (
               <button
                 key={lang}
-                onClick={() => lang !== data.lang && openSeason(season, lang)}
+                onClick={() => {
+                  // Ce choix devient la langue préférée.
+                  setSetting("lang", lang);
+                  if (lang !== data.lang) openSeason(season, lang);
+                }}
                 className={`rounded-lg px-3 py-1.5 text-xs font-bold ${lang === data.lang ? "bg-primary text-primary-fg" : "border border-border bg-surface hover:border-primary"}`}
               >
                 {lang.toUpperCase()}
