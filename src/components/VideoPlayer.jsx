@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import Hls from "hls.js";
+import { getLibrary, setSetting } from "@/lib/library";
 
 const SPEEDS = [0.5, 0.75, 1, 1.25, 1.5, 2];
 
@@ -11,13 +12,19 @@ const clock = (seconds) => {
   return h ? `${h}:${pad(m)}:${pad(s % 60)}` : `${m}:${pad(s % 60)}`;
 };
 
-/** Lecteur de l'app. `onError` : flux illisible, à la page de proposer autre chose. */
-export default function VideoPlayer({ src, hls: isHls, onError, onNext }) {
+/**
+ * Lecteur de l'app. `onError` : flux illisible, à la page de proposer autre chose.
+ * `screen` : ref de l'élément à mettre en plein écran ; il doit survivre au changement d'épisode.
+ */
+export default function VideoPlayer({ src, hls: isHls, startAt = 0, screen, onError, onNext, onProgress, onEnded }) {
   const box = useRef(null);
   const video = useRef(null);
   const hls = useRef(null);
   const hideTimer = useRef(0);
-  const fail = useRef(onError);
+  const latest = useRef({ onError, onProgress });
+  const startRef = useRef(startAt); // position de départ, lue une seule fois
+  const settings = useRef(getLibrary().settings);
+  const played = useRef({ last: null, seconds: 0 });
   const [playing, setPlaying] = useState(false);
   const [waiting, setWaiting] = useState(true);
   const [time, setTime] = useState(0);
@@ -25,53 +32,76 @@ export default function VideoPlayer({ src, hls: isHls, onError, onNext }) {
   const [buffered, setBuffered] = useState(0);
   const [volume, setVolume] = useState(1);
   const [muted, setMuted] = useState(false);
-  const [speed, setSpeed] = useState(1);
+  const [speed, setSpeed] = useState(settings.current.speed);
   const [levels, setLevels] = useState([]);
   const [level, setLevel] = useState(-1); // -1 : automatique
   const [idle, setIdle] = useState(false);
 
   useEffect(() => {
-    fail.current = onError;
-  }, [onError]);
+    latest.current = { onError, onProgress };
+  }, [onError, onProgress]);
+
+  // Enregistre la position et le temps réellement regardé depuis la dernière fois.
+  const report = useCallback((el) => {
+    if (!el || !played.current.seconds) return;
+    latest.current.onProgress?.({ time: el.currentTime, duration: el.duration, played: played.current.seconds });
+    played.current.seconds = 0;
+  }, []);
+
+  useEffect(() => {
+    const el = video.current;
+    el.volume = settings.current.volume;
+    // `load()` remet la vitesse à `defaultPlaybackRate`.
+    el.defaultPlaybackRate = settings.current.speed;
+    el.playbackRate = settings.current.speed;
+  }, []);
 
   useEffect(() => {
     const el = video.current;
     const start = () => el.play().catch(() => {}); // lecture auto refusée : l'utilisateur clique
     if (!isHls) {
       el.src = src;
+      if (startRef.current) {
+        el.addEventListener("loadedmetadata", () => (el.currentTime = startRef.current), { once: true });
+      }
       start();
       return () => {
+        report(el);
         el.removeAttribute("src");
         el.load();
       };
     }
     if (!Hls.isSupported()) {
-      fail.current();
+      latest.current.onError();
       return;
     }
-    const player = new Hls();
+    const player = new Hls({ startPosition: startRef.current || -1 });
     hls.current = player;
-    let recovered = false;
+    const attempts = []; // instants des dernières relances
     player.on(Hls.Events.MANIFEST_PARSED, (_e, data) => {
       setLevels(data.levels.map((l, index) => ({ index, height: l.height })).filter((l) => l.height));
       start();
     });
     player.on(Hls.Events.ERROR, (_e, data) => {
       if (!data.fatal) return;
-      if (data.type === Hls.ErrorTypes.MEDIA_ERROR && !recovered) {
-        recovered = true;
-        player.recoverMediaError();
-      } else {
-        fail.current();
-      }
+      // Une coupure passagère se rattrape ; trois échecs en 30 s, et la page reprend la main.
+      const now = Date.now();
+      while (attempts.length && now - attempts[0] > 30_000) attempts.shift();
+      const recoverable = [Hls.ErrorTypes.MEDIA_ERROR, Hls.ErrorTypes.NETWORK_ERROR].includes(data.type);
+      const started = player.levels.length > 0; // sinon le flux lui-même est introuvable
+      if (!recoverable || !started || attempts.length >= 2) return latest.current.onError();
+      attempts.push(now);
+      if (data.type === Hls.ErrorTypes.MEDIA_ERROR) player.recoverMediaError();
+      else player.startLoad();
     });
     player.loadSource(src);
     player.attachMedia(el);
     return () => {
+      report(el);
       hls.current = null;
       player.destroy();
     };
-  }, [src, isHls]);
+  }, [src, isHls, report]);
 
   const wake = useCallback(() => {
     setIdle(false);
@@ -86,11 +116,13 @@ export default function VideoPlayer({ src, hls: isHls, onError, onNext }) {
     if (Number.isFinite(el.duration)) el.currentTime = Math.min(Math.max(0, to), el.duration);
   };
   const changeVolume = (value) => {
-    video.current.volume = Math.min(1, Math.max(0, value));
+    const volume = Math.min(1, Math.max(0, value));
+    video.current.volume = volume;
     video.current.muted = false;
+    setSetting("volume", volume);
   };
   const fullscreen = () =>
-    document.fullscreenElement ? document.exitFullscreen() : box.current.requestFullscreen().catch(() => {});
+    document.fullscreenElement ? document.exitFullscreen() : (screen?.current || box.current).requestFullscreen().catch(() => {});
 
   const onKeyDown = (e) => {
     // Les menus et curseurs gardent leurs propres touches.
@@ -135,11 +167,28 @@ export default function VideoPlayer({ src, hls: isHls, onError, onNext }) {
           setPlaying(true);
           wake();
         }}
-        onPause={() => setPlaying(false)}
+        onPause={(e) => {
+          setPlaying(false);
+          played.current.last = null;
+          report(e.target);
+        }}
+        onSeeking={() => (played.current.last = null)}
+        onEnded={(e) => {
+          report(e.target);
+          onEnded?.();
+        }}
         onPlaying={() => setWaiting(false)}
         onCanPlay={() => setWaiting(false)}
         onWaiting={() => setWaiting(true)}
-        onTimeUpdate={(e) => setTime(e.target.currentTime)}
+        onTimeUpdate={(e) => {
+          const now = e.target.currentTime;
+          const { last } = played.current;
+          // Un saut n'est pas du visionnage.
+          if (last !== null && now > last && now - last < 3) played.current.seconds += now - last;
+          played.current.last = e.target.seeking ? null : now;
+          setTime(now);
+          if (played.current.seconds >= 5) report(e.target);
+        }}
         onDurationChange={(e) => setDuration(Number.isFinite(e.target.duration) ? e.target.duration : 0)}
         onProgress={(e) => {
           const ranges = e.target.buffered;
@@ -149,7 +198,7 @@ export default function VideoPlayer({ src, hls: isHls, onError, onNext }) {
           setVolume(e.target.volume);
           setMuted(e.target.muted);
         }}
-        onError={() => !isHls && fail.current()}
+        onError={() => !isHls && latest.current.onError()}
       />
       {waiting && (
         <div className="pointer-events-none absolute inset-0 flex items-center justify-center">
@@ -215,6 +264,7 @@ export default function VideoPlayer({ src, hls: isHls, onError, onNext }) {
                 const value = Number(e.target.value);
                 setSpeed(value);
                 video.current.playbackRate = value;
+                setSetting("speed", value);
               }}
               className={select}
             >

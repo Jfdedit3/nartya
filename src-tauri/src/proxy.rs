@@ -75,7 +75,25 @@ pub struct Season {
     lang: String,
     #[serde(rename = "epsJeton")]
     eps_jeton: String,
+    langs: Vec<String>,
     episodes: Vec<Episode>,
+}
+
+#[derive(Serialize)]
+pub struct Release {
+    slug: String,
+    title: String,
+    cover: String,
+    lang: String,
+    info: String,
+    time: String,
+    state: String,
+}
+
+#[derive(Serialize)]
+pub struct Day {
+    name: String,
+    releases: Vec<Release>,
 }
 
 #[derive(Serialize)]
@@ -162,6 +180,14 @@ fn json_var<T: serde::de::DeserializeOwned + Default>(re: &Regex, html: &str) ->
     first(re, html).and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default()
 }
 
+/// Miniature de la carte (sous `/contenu/` : les autres images sont des drapeaux), sinon l'affiche.
+fn card_cover(tag: &str, body: &str) -> String {
+    first(re!(r#"(?i)<img[^>]*src="(https://cdn\.jsdelivr\.net/[^"]*/contenu/[^"]+)""#), body)
+        .or_else(|| first(re!(r#"(?i)data-img="([^"]+)""#), tag))
+        .map(unesc)
+        .unwrap_or_default()
+}
+
 fn parse_catalogue(html: &str, page: usize) -> Catalogue {
     let cards = re!(r#"(?i)<div[^>]*class="[^"]*as-carte[^"]*"[^>]*data-url="/catalogue/([a-z0-9._-]+)/"[^>]*>"#);
     let mut seen = HashSet::new();
@@ -180,10 +206,7 @@ fn parse_catalogue(html: &str, page: usize) -> Catalogue {
             title: first(re!(r#"(?i)data-nom="([^"]*)""#), tag)
                 .map(unesc)
                 .unwrap_or_else(|| slug.replace('-', " ")),
-            cover: first(re!(r#"(?i)<img[^>]*src="(https://cdn\.jsdelivr\.net/[^"]+)""#), body)
-                .or_else(|| first(re!(r#"(?i)data-img="([^"]+)""#), tag))
-                .map(unesc)
-                .unwrap_or_default(),
+            cover: card_cover(tag, body),
         });
     }
     // Dernière page d'après les liens de pagination du site.
@@ -301,8 +324,44 @@ fn parse_season(html: &str, slug: &str, saison: &str, lang: &str) -> Season {
         saison: saison.to_owned(),
         lang: lang.to_owned(),
         eps_jeton: first(re!(r#"var epsJeton = "([^"]+)""#), html).unwrap_or_default().to_owned(),
+        langs: json_var(re!(r"var languesDispo = (\[[^\]]*\]);"), html),
         episodes,
     }
+}
+
+/// Sorties d'anime de la semaine, par jour. Les scans sont écartés.
+fn parse_planning(html: &str) -> Vec<Day> {
+    let titles: Vec<_> = re!(r#"(?s)<h2 class="titreJours[^"]*"[^>]*>(.*?)</h2>"#).captures_iter(html).collect();
+    let cards = re!(r#"<div class="as-carte ([^"]*planning-card[^"]*)"[^>]*data-url="/catalogue/([a-z0-9._-]+)/"[^>]*>"#);
+    titles
+        .iter()
+        .enumerate()
+        .map(|(i, title)| {
+            let end = titles.get(i + 1).map_or(html.len(), |next| next.get(0).unwrap().start());
+            let day = &html[title.get(0).unwrap().end()..end];
+            let found: Vec<_> = cards.captures_iter(day).collect();
+            let releases = found
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| m[1].contains("as-carte-anime"))
+                .map(|(j, m)| {
+                    let end = found.get(j + 1).map_or(day.len(), |next| next.get(0).unwrap().start());
+                    let body = &day[m.get(0).unwrap().end()..end];
+                    let text = |re: &Regex| first(re, body).map(strip).unwrap_or_default();
+                    Release {
+                        slug: m[2].to_owned(),
+                        title: first(re!(r#"data-nom="([^"]*)""#), &m[0]).map(unesc).unwrap_or_default(),
+                        cover: card_cover(&m[0], body),
+                        lang: if m[1].contains("VOSTFR") { "VOSTFR" } else { "VF" }.to_owned(),
+                        info: text(re!(r#"(?s)as-carte-info">.*?<span>(.*?)</span>"#)),
+                        time: text(re!(r#"as-carte-temps">([^<]*)<"#)),
+                        state: text(re!(r#"as-etat">([^<]*)<"#)),
+                    }
+                })
+                .collect();
+            Day { name: strip(&title[1]), releases }
+        })
+        .collect()
 }
 
 #[tauri::command]
@@ -330,6 +389,11 @@ pub async fn lien(proxy: State<'_, Proxy>, jeton: String, id: String) -> Result<
     res.json().await.map_err(|e| e.without_url().to_string())
 }
 
+#[tauri::command]
+pub async fn planning(proxy: State<'_, Proxy>) -> Result<Vec<Day>, String> {
+    Ok(parse_planning(&proxy.html(&["planning", ""]).await?))
+}
+
 /// Flux vidéo d'un lecteur, ou `None` s'il faut garder sa page d'origine.
 #[tauri::command]
 pub async fn flux(proxy: State<'_, Proxy>, url: String) -> Result<Option<Flux>, String> {
@@ -342,13 +406,13 @@ mod tests {
 
     #[test]
     fn catalogue_dedoublonne_et_compte_les_pages() {
-        let html = r#"<div class="as-carte x" data-url="/catalogue/2.5-jigen/" data-nom="A &amp; B" data-img="https://i/a.jpg"><img src="https://cdn.jsdelivr.net/t.webp">
+        let html = r#"<div class="as-carte x" data-url="/catalogue/2.5-jigen/" data-nom="A &amp; B" data-img="https://i/a.jpg"><img src="https://cdn.jsdelivr.net/gh/contenu/t.webp">
             <div class="as-carte" data-url="/catalogue/2.5-jigen/" data-nom="doublon">
             <div class="as-carte" data-url="/catalogue/b-c/"><a href="?page=2"></a><a href="?search=a&amp;page=55"></a>"#;
         let c = parse_catalogue(html, 1);
         assert_eq!((c.pages, c.items.len()), (55, 2));
         assert_eq!((c.items[0].slug.as_str(), c.items[0].title.as_str()), ("2.5-jigen", "A & B"));
-        assert_eq!(c.items[0].cover, "https://cdn.jsdelivr.net/t.webp");
+        assert_eq!(c.items[0].cover, "https://cdn.jsdelivr.net/gh/contenu/t.webp");
         assert_eq!(c.items[1].title, "b c");
         assert_eq!(parse_catalogue("", 1).pages, 1);
     }
@@ -381,6 +445,20 @@ mod tests {
     }
 
     #[test]
+    fn planning_par_jour_sans_les_scans() {
+        let html = r#"<h2 class="titreJours x"> Lundi </h2>
+            <div class="as-carte as-carte-anime planning-card Anime VF" data-url="/catalogue/a/" data-nom="A &amp; B" data-img="https://i/a.jpg"><img src="https://cdn.jsdelivr.net/autres/flag_jp.png"><span class="as-etat">Reporté</span><div class="as-carte-info"><svg></svg><span>Saison 1 · Épisode 2</span><span class="as-carte-temps">14h15</span></div></div>
+            <div class="as-carte as-carte-scan planning-card Scans VF" data-url="/catalogue/b/" data-nom="B"></div>
+            <h2 class="titreJours x">Mardi</h2>"#;
+        let days = parse_planning(html);
+        assert_eq!((days.len(), days[0].name.as_str(), days[0].releases.len()), (2, "Lundi", 1));
+        let r = &days[0].releases[0];
+        assert_eq!((r.title.as_str(), r.lang.as_str(), r.time.as_str()), ("A & B", "VF", "14h15"));
+        assert_eq!(r.cover, "https://i/a.jpg");
+        assert_eq!((r.info.as_str(), r.state.as_str()), ("Saison 1 · Épisode 2", "Reporté"));
+    }
+
+    #[test]
     fn flux_publie_en_clair() {
         let f = parse_flux("sources: [{ file: 'https://c/a/master.m3u8?t=1&e=2' }]").unwrap();
         assert_eq!((f.url.as_str(), f.hls), ("https://c/a/master.m3u8?t=1&e=2", true));
@@ -393,9 +471,10 @@ mod tests {
     #[test]
     fn saison_associe_les_lecteurs() {
         let html = r#"var eps10 = ["https://d/1"]; var eps2 = ["lien:7", "lien:8"];
-            var epsMeta = {"7":["h.net"]}; var lecteursInfos = {"h.net":{"nom":"H"}}; var epsJeton = "J";"#;
+            var epsMeta = {"7":["h.net"]}; var lecteursInfos = {"h.net":{"nom":"H"}}; var epsJeton = "J"; var languesDispo = ["vostfr","vf"];"#;
         let s = parse_season(html, "x", "film", "vf");
         assert_eq!((s.eps_jeton.as_str(), s.episodes.len()), ("J", 2));
+        assert_eq!(s.langs, ["vostfr", "vf"]);
         let p = &s.episodes[0].players;
         assert_eq!((p[0].player.as_str(), p[0].id.as_deref()), ("H", Some("7")));
         assert_eq!((p[1].url.as_str(), p[1].id.is_none(), p[1].index), ("https://d/1", true, 2));
@@ -414,6 +493,9 @@ mod tests {
         assert!(c.pages > 1 && c.items[0].slug != c2.items[0].slug);
         assert!(r.items.iter().any(|i| i.slug == "one-piece"));
         let a = parse_anime(&proxy.html(&["catalogue", "one-piece", ""]).await.unwrap(), "one-piece");
+        let days = parse_planning(&proxy.html(&["planning", ""]).await.unwrap());
+        assert!(days.len() == 7 && days.iter().flat_map(|d| &d.releases).all(|r| !r.title.is_empty()));
+        println!("planning {}", days.iter().map(|d| d.releases.len()).sum::<usize>());
         let html = proxy.html(&["catalogue", "one-piece", "film", "vostfr", ""]).await.unwrap();
         let s = parse_season(&html, "one-piece", "film", "vostfr");
         println!("pages {} recherche {} saisons {} films {}", c.pages, r.items.len(), a.seasons.len(), s.episodes.len());

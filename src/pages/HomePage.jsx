@@ -1,8 +1,10 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
 import { embeddedProxy, getCatalogue } from "@/api/proxy";
+import AnimeCard, { CARD_GRID } from "@/components/AnimeCard";
+import { continueWatching, useLibrary } from "@/lib/library";
 
 export default function HomePage() {
+  const resume = continueWatching(useLibrary()).slice(0, 6);
   const [q, setQ] = useState("");
   const [items, setItems] = useState([]);
   const [page, setPage] = useState(1);
@@ -44,9 +46,27 @@ export default function HomePage() {
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 md:px-8">
+      {!q && resume.length > 0 && (
+        <section className="mb-10">
+          <h2 className="text-xl font-black">Reprendre</h2>
+          <div className={`mt-4 ${CARD_GRID}`}>
+            {resume.map((e) => (
+              <AnimeCard
+                key={e.key}
+                to={`/watch/${e.slug}/${e.saison}/${e.lang}/${e.ep}`}
+                title={e.title}
+                cover={e.cover}
+                progress={e.watched ? 1 : e.duration ? e.time / e.duration : 0}
+              >
+                <p className="truncate">{e.season} · Épisode {e.ep}</p>
+              </AnimeCard>
+            ))}
+          </div>
+        </section>
+      )}
       <h1 className="text-3xl font-black">Catalogue</h1>
       <p className="mt-1 text-sm text-muted">
-        Via le proxy local vers anime-sama.tv — {loading && page === 1 ? "chargement…" : `${items.length} titre${items.length > 1 ? "s affichés" : " affiché"}`}
+        {loading && page === 1 ? "chargement…" : `${items.length} titre${items.length > 1 ? "s affichés" : " affiché"}`}
       </p>
       <input
         value={q}
@@ -66,20 +86,9 @@ export default function HomePage() {
       {loading && page === 1 ? (
         <p className="mt-8 text-muted">Chargement…</p>
       ) : (
-        <div className="mt-8 grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+        <div className={`mt-8 ${CARD_GRID}`}>
           {items.map((a) => (
-            <Link key={a.slug} to={`/anime/${a.slug}`} className="group overflow-hidden rounded-xl border border-border bg-surface">
-              <div className="aspect-[3/4] overflow-hidden bg-black/40">
-                {a.cover ? (
-                  <img src={a.cover} alt="" loading="lazy" className="h-full w-full object-cover transition group-hover:scale-105" />
-                ) : (
-                  <div className="flex h-full items-center justify-center p-3 text-center text-xs text-muted">{a.title}</div>
-                )}
-              </div>
-              <div className="p-3">
-                <p className="truncate text-sm font-semibold">{a.title}</p>
-              </div>
-            </Link>
+            <AnimeCard key={a.slug} to={`/anime/${a.slug}`} title={a.title} cover={a.cover} />
           ))}
         </div>
       )}

@@ -32,7 +32,10 @@ jobs:
         run: npm run build
       # Les tests sur le site réel sont ignorés ici : ils dépendent d'anime-sama.tv.
       - name: Tests
-        run: cargo test --locked
+        shell: bash # sous PowerShell, un premier échec passerait inaperçu
+        run: |
+          npm test
+          cargo test --locked
       - name: Installateur
         run: npm run app:build
       - uses: actions/upload-artifact@v4

@@ -40,7 +40,8 @@ fn main() {
             proxy::anime,
             proxy::season,
             proxy::lien,
-            proxy::flux
+            proxy::flux,
+            proxy::planning
         ])
         .run(tauri::generate_context!())
         .expect("échec du démarrage de Nartya Local");

@@ -31,3 +31,6 @@ export const resolveLien = (jeton, id) =>
 
 /** Flux vidéo `{ url, hls }`, ou null : le lecteur d'origine s'affiche. Seulement dans l'app. */
 export const getFlux = (url) => (embeddedProxy ? invoke("flux", { url }) : Promise.resolve(null));
+
+/** `[{ name, releases: [{ slug, title, cover, lang, info, time, state }] }]`, de lundi à dimanche. */
+export const getPlanning = () => (embeddedProxy ? invoke("planning") : get("/api/planning"));

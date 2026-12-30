@@ -32,7 +32,7 @@ function parseCatalogue(html, page) {
     const cover = (tag.match(/data-img="([^"]+)"/i) || [])[1] || "";
     // la carte suivante porte l'image thumb ; on garde data-img (originale) si dispo
     const end = Math.min(html.length, m.index + 1200);
-    const thumb = (html.slice(m.index, end).match(/<img[^>]*src="(https:\/\/cdn\.jsdelivr\.net\/[^"]+)"/i) || [])[1] || cover;
+    const thumb = (html.slice(m.index, end).match(/<img[^>]*src="(https:\/\/cdn\.jsdelivr\.net\/[^"]*\/contenu\/[^"]+)"/i) || [])[1] || cover;
     items.push({ slug, title: nom, cover: thumb || cover });
   }
   // Dernière page d'après les liens de pagination du site.
@@ -93,7 +93,31 @@ async function season(slug, saison, lang) {
       return { player: name, host, url, id, index: pi + 1 };
     }).filter(Boolean),
   }));
-  return { slug, saison, lang, epsJeton, episodes };
+  let langs = [];
+  try { langs = JSON.parse((html.match(/var languesDispo = (\[[^\]]*\]);/) || [])[1] || "[]"); } catch {}
+  return { slug, saison, lang, epsJeton, langs, episodes };
+}
+
+// Sorties d'anime de la semaine, par jour. Les scans sont écartés.
+async function planning() {
+  const html = await fetchHtml("/planning/");
+  return html.split(/<h2 class="titreJours[^"]*"[^>]*>/).slice(1).map((day) => ({
+    name: strip(day.split("</h2>")[0]),
+    releases: day.split(/(?=<div class="as-carte [^"]*planning-card)/).slice(1).flatMap((card) => {
+      const tag = card.match(/^<div class="([^"]*)"[^>]*data-url="\/catalogue\/([a-z0-9._-]+)\/"[^>]*>/);
+      if (!tag || !tag[1].includes("as-carte-anime")) return [];
+      const text = (re) => strip((card.match(re) || [])[1]);
+      return [{
+        slug: tag[2],
+        title: unesc((tag[0].match(/data-nom="([^"]*)"/) || [])[1]),
+        cover: (card.match(/<img[^>]*src="(https:\/\/cdn\.jsdelivr\.net\/[^"]*\/contenu\/[^"]+)"/) || tag[0].match(/data-img="([^"]+)"/) || [])[1] || "",
+        lang: tag[1].includes("VOSTFR") ? "VOSTFR" : "VF",
+        info: text(/as-carte-info">[\s\S]*?<span>([\s\S]*?)<\/span>/),
+        time: text(/as-carte-temps">([^<]*)</),
+        state: text(/as-etat">([^<]*)</),
+      }];
+    }),
+  }));
 }
 
 async function lien(j, l) {
@@ -116,6 +140,7 @@ const server = http.createServer(async (req, res) => {
     if (a) return res.end(JSON.stringify(await anime(a[1])));
     const s = url.pathname.match(/^\/api\/anime\/([\w.-]+)\/([a-z0-9-]+)\/([a-z0-9-]+)\/?$/);
     if (s) return res.end(JSON.stringify(await season(s[1], s[2], s[3])));
+    if (url.pathname === "/api/planning") return res.end(JSON.stringify(await planning()));
     if (url.pathname === "/api/lien") return res.end(JSON.stringify(await lien(url.searchParams.get("j") || "", url.searchParams.get("l") || "")));
     res.statusCode = 404; res.end(JSON.stringify({ error: "not found" }));
   } catch (e) {
