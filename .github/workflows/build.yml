@@ -1,0 +1,46 @@
+name: Build Windows
+
+# Installateur Windows de Nartya Local, à récupérer dans les artefacts du run.
+on:
+  workflow_dispatch:
+  pull_request:
+  push:
+    branches: [main]
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Dépendances
+        run: npm ci
+      - name: Interface
+        run: npm run build
+      # Les tests sur le site réel sont ignorés ici : ils dépendent d'anime-sama.tv.
+      - name: Tests
+        shell: bash # sous PowerShell, un premier échec passerait inaperçu
+        run: |
+          npm test
+          cargo test --locked
+      - name: Installateur
+        run: npm run app:build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nartya-local-windows
+          path: target/release/bundle/nsis/*.exe
+          if-no-files-found: error
+          retention-days: 30
