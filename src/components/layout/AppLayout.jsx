@@ -1,4 +1,5 @@
 import { Outlet, Link, useLocation } from "react-router-dom";
+import { embeddedProxy } from "@/api/proxy";
 
 export default function AppLayout() {
   const { pathname } = useLocation();
@@ -17,9 +18,11 @@ export default function AppLayout() {
           >
             Catalogue
           </Link>
-          <span className="px-3 py-2 text-muted">Source : anime-sama.tv (proxy local :8787)</span>
+          <span className="px-3 py-2 text-muted">Source : anime-sama.tv{embeddedProxy ? "" : " (proxy local :8787)"}</span>
         </nav>
-        <p className="mt-auto px-2 text-xs text-muted">Démarre le proxy : <code>node proxy/server.cjs</code></p>
+        {!embeddedProxy && (
+          <p className="mt-auto px-2 text-xs text-muted">Démarre le proxy : <code>node proxy/server.cjs</code></p>
+        )}
       </aside>
       <main className="relative z-10 flex-1 overflow-y-auto">
         <Outlet />

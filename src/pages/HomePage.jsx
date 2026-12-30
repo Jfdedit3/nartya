@@ -1,49 +1,69 @@
 import { useEffect, useState } from "react";
 import { Link } from "react-router-dom";
-import { getCatalogue } from "@/api/proxy";
+import { embeddedProxy, getCatalogue } from "@/api/proxy";
 
 export default function HomePage() {
   const [q, setQ] = useState("");
   const [items, setItems] = useState([]);
-  const [total, setTotal] = useState(0);
+  const [page, setPage] = useState(1);
+  const [pages, setPages] = useState(1);
   const [error, setError] = useState("");
   const [loading, setLoading] = useState(true);
 
+  // Nouvelle recherche : on repart de la première page.
+  const search = (value) => {
+    setQ(value);
+    setPage(1);
+  };
+
   useEffect(() => {
+    let stale = false;
     const t = setTimeout(async () => {
       setLoading(true);
       setError("");
       try {
-        const data = await getCatalogue(q, 1, 120);
-        setItems(data.items);
-        setTotal(data.total);
+        const data = await getCatalogue(q, page);
+        if (stale) return;
+        setItems((prev) => {
+          if (page === 1) return data.items;
+          const known = new Set(prev.map((a) => a.slug));
+          return [...prev, ...data.items.filter((a) => !known.has(a.slug))];
+        });
+        setPages(data.pages);
       } catch (e) {
-        setError(String(e.message || e));
+        if (!stale) setError(String(e.message || e));
       } finally {
-        setLoading(false);
+        if (!stale) setLoading(false);
       }
-    }, q ? 350 : 0);
-    return () => clearTimeout(t);
-  }, [q]);
+    }, q && page === 1 ? 350 : 0);
+    return () => {
+      stale = true;
+      clearTimeout(t);
+    };
+  }, [q, page]);
 
   return (
     <div className="mx-auto max-w-7xl px-4 py-8 md:px-8">
       <h1 className="text-3xl font-black">Catalogue</h1>
       <p className="mt-1 text-sm text-muted">
-        Via le proxy local vers anime-sama.tv — {total ? `${total} titres` : "chargement…"}
+        Via le proxy local vers anime-sama.tv — {loading && page === 1 ? "chargement…" : `${items.length} titre${items.length > 1 ? "s affichés" : " affiché"}`}
       </p>
       <input
         value={q}
-        onChange={(e) => setQ(e.target.value)}
+        onChange={(e) => search(e.target.value)}
         placeholder="Rechercher un anime…"
         className="mt-5 w-full max-w-xl rounded-xl border border-border bg-surface px-4 py-3 outline-none focus:border-primary"
       />
       {error && (
         <div className="mt-6 rounded-xl border border-red-500/40 bg-red-500/10 p-4 text-sm">
-          Proxy local injoignable ({error}). Lance : <code>node proxy/server.cjs</code>
+          {embeddedProxy ? (
+            <>Impossible de charger le catalogue ({error}). Vérifie ta connexion.</>
+          ) : (
+            <>Proxy local injoignable ({error}). Lance : <code>node proxy/server.cjs</code></>
+          )}
         </div>
       )}
-      {loading ? (
+      {loading && page === 1 ? (
         <p className="mt-8 text-muted">Chargement…</p>
       ) : (
         <div className="mt-8 grid grid-cols-2 gap-4 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
@@ -62,6 +82,15 @@ export default function HomePage() {
             </Link>
           ))}
         </div>
+      )}
+      {page < pages && !(loading && page === 1) && (
+        <button
+          disabled={loading}
+          onClick={() => setPage(page + 1)}
+          className="mx-auto mt-8 block rounded-lg border border-border bg-surface px-5 py-2.5 text-sm font-semibold hover:border-primary disabled:opacity-40"
+        >
+          {loading ? "Chargement…" : "Voir plus"}
+        </button>
       )}
     </div>
   );

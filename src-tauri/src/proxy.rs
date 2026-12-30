@@ -1,0 +1,349 @@
+//! Lecture d'anime-sama.tv : pages HTML -> données pour l'interface.
+//! Mêmes réponses que `proxy/server.cjs`, qui sert encore à l'interface dans un navigateur.
+
+use std::{
+    collections::{BTreeMap, HashMap, HashSet},
+    sync::LazyLock,
+    time::Duration,
+};
+
+use regex::Regex;
+use serde::Serialize;
+use serde_json::Value;
+use tauri::State;
+
+const BASE: &str = "https://anime-sama.tv";
+const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Safari/537.36";
+
+macro_rules! re {
+    ($pattern:expr) => {{
+        static RE: LazyLock<Regex> = LazyLock::new(|| Regex::new($pattern).unwrap());
+        &*RE
+    }};
+}
+
+#[derive(Serialize)]
+pub struct Card {
+    slug: String,
+    title: String,
+    cover: String,
+}
+
+#[derive(Serialize)]
+pub struct Catalogue {
+    page: usize,
+    pages: usize,
+    items: Vec<Card>,
+}
+
+#[derive(Serialize)]
+pub struct SeasonLink {
+    name: String,
+    saison: String,
+    lang: String,
+    path: String,
+}
+
+#[derive(Serialize)]
+pub struct Anime {
+    slug: String,
+    title: String,
+    cover: String,
+    synopsis: String,
+    seasons: Vec<SeasonLink>,
+}
+
+#[derive(Serialize)]
+pub struct Player {
+    player: String,
+    host: Option<String>,
+    url: String,
+    id: Option<String>,
+    index: usize,
+}
+
+#[derive(Serialize)]
+pub struct Episode {
+    number: usize,
+    players: Vec<Player>,
+}
+
+#[derive(Serialize)]
+pub struct Season {
+    slug: String,
+    saison: String,
+    lang: String,
+    #[serde(rename = "epsJeton")]
+    eps_jeton: String,
+    episodes: Vec<Episode>,
+}
+
+pub struct Proxy(reqwest::Client);
+
+impl Proxy {
+    pub fn new() -> reqwest::Result<Self> {
+        reqwest::Client::builder()
+            .user_agent(UA)
+            .timeout(Duration::from_secs(20))
+            .build()
+            .map(Self)
+    }
+
+    async fn get(&self, path: &[&str], query: &[(&str, &str)]) -> Result<reqwest::Response, String> {
+        let mut url = reqwest::Url::parse(BASE).map_err(|e| e.to_string())?;
+        // Chaque segment est encodé : une valeur ne peut pas changer de page.
+        url.path_segments_mut().map_err(|_| "adresse invalide")?.extend(path);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
+        let shown = url.path().to_owned();
+        let res = self
+            .0
+            .get(url)
+            .header("Accept-Language", "fr-FR,fr;q=0.9")
+            .send()
+            .await
+            .map_err(|e| format!("anime-sama injoignable : {}", e.without_url()))?;
+        if !res.status().is_success() {
+            return Err(format!("anime-sama {shown} -> {}", res.status().as_u16()));
+        }
+        Ok(res)
+    }
+
+    async fn catalogue_html(&self, q: &str, page: usize) -> Result<String, String> {
+        let page = page.to_string();
+        let res = self.get(&["catalogue", ""], &[("search", q), ("page", &page)]).await?;
+        res.text().await.map_err(|e| e.to_string())
+    }
+
+    async fn html(&self, path: &[&str]) -> Result<String, String> {
+        self.get(path, &[]).await?.text().await.map_err(|e| e.to_string())
+    }
+}
+
+fn unesc(s: &str) -> String {
+    s.replace("&quot;", "\"")
+        .replace("&#039;", "'")
+        .replace("&#39;", "'")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&nbsp;", " ")
+        .replace("&amp;", "&")
+        .trim()
+        .to_owned()
+}
+
+fn strip(s: &str) -> String {
+    let text = unesc(&re!(r"<[^>]+>").replace_all(s, " "));
+    text.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+fn first<'h>(re: &Regex, html: &'h str) -> Option<&'h str> {
+    Some(re.captures(html)?.get(1)?.as_str())
+}
+
+fn json_var<T: serde::de::DeserializeOwned + Default>(re: &Regex, html: &str) -> T {
+    first(re, html).and_then(|s| serde_json::from_str(s).ok()).unwrap_or_default()
+}
+
+fn parse_catalogue(html: &str, page: usize) -> Catalogue {
+    let cards = re!(r#"(?i)<div[^>]*class="[^"]*as-carte[^"]*"[^>]*data-url="/catalogue/([a-z0-9._-]+)/"[^>]*>"#);
+    let mut seen = HashSet::new();
+    let mut items = Vec::new();
+    let found: Vec<_> = cards.captures_iter(html).collect();
+    for (i, m) in found.iter().enumerate() {
+        // Contenu de la carte, jusqu'à la suivante : il porte la miniature, plus légère.
+        let end = found.get(i + 1).map_or(html.len(), |next| next.get(0).unwrap().start());
+        let body = &html[m.get(0).unwrap().end()..end];
+        let (tag, slug) = (&m[0], &m[1]);
+        if !seen.insert(slug.to_owned()) {
+            continue;
+        }
+        items.push(Card {
+            slug: slug.to_owned(),
+            title: first(re!(r#"(?i)data-nom="([^"]*)""#), tag)
+                .map(unesc)
+                .unwrap_or_else(|| slug.replace('-', " ")),
+            cover: first(re!(r#"(?i)<img[^>]*src="(https://cdn\.jsdelivr\.net/[^"]+)""#), body)
+                .or_else(|| first(re!(r#"(?i)data-img="([^"]+)""#), tag))
+                .map(unesc)
+                .unwrap_or_default(),
+        });
+    }
+    // Dernière page d'après les liens de pagination du site.
+    let pages = re!(r#"href="[^"]*[?&;]page=(\d+)"#)
+        .captures_iter(html)
+        .filter_map(|m| m[1].parse().ok())
+        .fold(page, usize::max);
+    Catalogue { page, pages, items }
+}
+
+fn parse_anime(html: &str, slug: &str) -> Anime {
+    let fallback = || slug.replace('-', " ");
+    let title = first(re!(r"(?i)<title>([^<]+)</title>"), html)
+        .map(|t| re!(r"(?i)\s*\|\s*Anime-Sama.*$").replace(&unesc(t), "").trim().to_owned())
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(fallback);
+    let cover = first(re!(r#"(?i)<img[^>]*id="imgOeuvre"[^>]*src="([^"]+)""#), html)
+        .or_else(|| first(re!(r#"(?i)<meta[^>]*property="og:image"[^>]*content="([^"]+)""#), html))
+        .map(unesc)
+        .unwrap_or_default();
+    let synopsis = [
+        re!(r#"(?is)id="synopsis"[^>]*>(.*?)</div>"#),
+        re!(r#"(?is)class="[^"]*synopsis[^"]*"[^>]*>(.*?)</div>"#),
+    ]
+    .into_iter()
+    .filter_map(|re| first(re, html).map(strip))
+    .find(|s| !s.is_empty())
+    .unwrap_or_default();
+
+    // saison1, saison1hs, film, oav… et vostfr, vf, vf1, va… : on ne filtre pas.
+    let panels = re!(r#"panneauAnime\(\s*"([^"]+)"\s*,\s*"([a-z0-9-]+)/([a-z0-9-]+)/?"\s*\)"#);
+    let mut seen = HashSet::new();
+    let mut seasons = Vec::new();
+    for m in panels.captures_iter(html) {
+        let (name, saison, lang) = (&m[1], &m[2], &m[3]);
+        // « nom » : exemple dans un commentaire du site.
+        if name == "nom" || !seen.insert((saison.to_owned(), lang.to_owned())) {
+            continue;
+        }
+        seasons.push(SeasonLink {
+            name: unesc(name),
+            saison: saison.to_owned(),
+            lang: lang.to_owned(),
+            path: format!("/catalogue/{slug}/{saison}/{lang}/"),
+        });
+    }
+    Anime { slug: slug.to_owned(), title, cover, synopsis, seasons }
+}
+
+fn parse_season(html: &str, slug: &str, saison: &str, lang: &str) -> Season {
+    let mut sources: BTreeMap<u32, Vec<Option<String>>> = BTreeMap::new();
+    for m in re!(r"(?s)var eps(\d+) = (\[.*?\]);").captures_iter(html) {
+        if let (Ok(n), Ok(urls)) = (m[1].parse(), serde_json::from_str(&m[2])) {
+            sources.insert(n, urls);
+        }
+    }
+    let meta: HashMap<String, Value> = json_var(re!(r"(?s)var epsMeta = (\{.*?\});"), html);
+    let infos: HashMap<String, Value> = json_var(re!(r"(?s)var lecteursInfos = (\{.*?\});"), html);
+
+    let count = sources.values().map(Vec::len).max().unwrap_or(0);
+    let episodes = (0..count)
+        .map(|i| Episode {
+            number: i + 1,
+            players: sources
+                .values()
+                .enumerate()
+                .filter_map(|(p, urls)| {
+                    let url = urls.get(i)?.clone().filter(|u| !u.is_empty())?;
+                    let id = url.strip_prefix("lien:").map(str::to_owned);
+                    let host = id
+                        .as_ref()
+                        .and_then(|id| meta.get(id)?.get(0)?.as_str())
+                        .map(str::to_owned);
+                    let player = host
+                        .as_ref()
+                        .and_then(|h| infos.get(h)?.get("nom")?.as_str())
+                        .map(str::to_owned)
+                        .or_else(|| host.clone())
+                        .unwrap_or_else(|| format!("Lecteur {}", p + 1));
+                    Some(Player { player, host, url, id, index: p + 1 })
+                })
+                .collect(),
+        })
+        .collect();
+    Season {
+        slug: slug.to_owned(),
+        saison: saison.to_owned(),
+        lang: lang.to_owned(),
+        eps_jeton: first(re!(r#"var epsJeton = "([^"]+)""#), html).unwrap_or_default().to_owned(),
+        episodes,
+    }
+}
+
+#[tauri::command]
+pub async fn catalogue(proxy: State<'_, Proxy>, q: String, page: usize) -> Result<Catalogue, String> {
+    let page = page.max(1);
+    let html = proxy.catalogue_html(q.trim(), page).await?;
+    Ok(parse_catalogue(&html, page))
+}
+
+#[tauri::command]
+pub async fn anime(proxy: State<'_, Proxy>, slug: String) -> Result<Anime, String> {
+    let html = proxy.html(&["catalogue", &slug, ""]).await?;
+    Ok(parse_anime(&html, &slug))
+}
+
+#[tauri::command]
+pub async fn season(proxy: State<'_, Proxy>, slug: String, saison: String, lang: String) -> Result<Season, String> {
+    let html = proxy.html(&["catalogue", &slug, &saison, &lang, ""]).await?;
+    Ok(parse_season(&html, &slug, &saison, &lang))
+}
+
+#[tauri::command]
+pub async fn lien(proxy: State<'_, Proxy>, jeton: String, id: String) -> Result<Value, String> {
+    let res = proxy.get(&["api", "lien.php"], &[("j", &jeton), ("l", &id)]).await?;
+    res.json().await.map_err(|e| e.without_url().to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn catalogue_dedoublonne_et_compte_les_pages() {
+        let html = r#"<div class="as-carte x" data-url="/catalogue/2.5-jigen/" data-nom="A &amp; B" data-img="https://i/a.jpg"><img src="https://cdn.jsdelivr.net/t.webp">
+            <div class="as-carte" data-url="/catalogue/2.5-jigen/" data-nom="doublon">
+            <div class="as-carte" data-url="/catalogue/b-c/"><a href="?page=2"></a><a href="?search=a&amp;page=55"></a>"#;
+        let c = parse_catalogue(html, 1);
+        assert_eq!((c.pages, c.items.len()), (55, 2));
+        assert_eq!((c.items[0].slug.as_str(), c.items[0].title.as_str()), ("2.5-jigen", "A & B"));
+        assert_eq!(c.items[0].cover, "https://cdn.jsdelivr.net/t.webp");
+        assert_eq!(c.items[1].title, "b c");
+        assert_eq!(parse_catalogue("", 1).pages, 1);
+    }
+
+    #[test]
+    fn anime_garde_films_oav_et_langues() {
+        let html = r#"<title>X | Anime-Sama - Streaming</title><div id="synopsis"><p>Un  <b>texte</b></p></div>
+            panneauAnime("nom", "saison1/vostfr"); panneauAnime("S1", "saison1/vostfr"); panneauAnime("S1", "saison1/vostfr");
+            panneauAnime("HS", "saison1hs/vf1"); panneauAnime("Films", "film/vf"); panneauAnime("nom", "url");"#;
+        let a = parse_anime(html, "x");
+        assert_eq!((a.title.as_str(), a.synopsis.as_str()), ("X", "Un texte"));
+        let paths: Vec<_> = a.seasons.iter().map(|s| s.path.as_str()).collect();
+        assert_eq!(paths, ["/catalogue/x/saison1/vostfr/", "/catalogue/x/saison1hs/vf1/", "/catalogue/x/film/vf/"]);
+    }
+
+    #[test]
+    fn saison_associe_les_lecteurs() {
+        let html = r#"var eps10 = ["https://d/1"]; var eps2 = ["lien:7", "lien:8"];
+            var epsMeta = {"7":["h.net"]}; var lecteursInfos = {"h.net":{"nom":"H"}}; var epsJeton = "J";"#;
+        let s = parse_season(html, "x", "film", "vf");
+        assert_eq!((s.eps_jeton.as_str(), s.episodes.len()), ("J", 2));
+        let p = &s.episodes[0].players;
+        assert_eq!((p[0].player.as_str(), p[0].id.as_deref()), ("H", Some("7")));
+        assert_eq!((p[1].url.as_str(), p[1].id.is_none(), p[1].index), ("https://d/1", true, 2));
+        assert_eq!(s.episodes[1].players.len(), 1);
+        assert!(parse_season("rien", "x", "a", "b").episodes.is_empty());
+    }
+
+    /// Site réel : `cargo test -- --ignored`.
+    #[tokio::test]
+    #[ignore]
+    async fn site_reel() {
+        let proxy = Proxy::new().unwrap();
+        let c = parse_catalogue(&proxy.catalogue_html("", 1).await.unwrap(), 1);
+        let c2 = parse_catalogue(&proxy.catalogue_html("", 2).await.unwrap(), 2);
+        let r = parse_catalogue(&proxy.catalogue_html("one piece", 1).await.unwrap(), 1);
+        assert!(c.pages > 1 && c.items[0].slug != c2.items[0].slug);
+        assert!(r.items.iter().any(|i| i.slug == "one-piece"));
+        let a = parse_anime(&proxy.html(&["catalogue", "one-piece", ""]).await.unwrap(), "one-piece");
+        let html = proxy.html(&["catalogue", "one-piece", "film", "vostfr", ""]).await.unwrap();
+        let s = parse_season(&html, "one-piece", "film", "vostfr");
+        println!("pages {} recherche {} saisons {} films {}", c.pages, r.items.len(), a.seasons.len(), s.episodes.len());
+        assert!(!a.seasons.is_empty() && !s.episodes.is_empty());
+        let id = s.episodes[0].players[0].id.clone().unwrap();
+        let res = proxy.get(&["api", "lien.php"], &[("j", &s.eps_jeton), ("l", &id)]).await.unwrap();
+        assert!(res.json::<Value>().await.unwrap()["u"].as_str().unwrap().starts_with("http"));
+    }
+}

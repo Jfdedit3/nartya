@@ -18,10 +18,10 @@ async function fetchHtml(path) {
 const unesc = (s) => String(s || "").replace(/&amp;/g, "&").replace(/&quot;/g, '"').replace(/&#039;|&#39;/g, "'").replace(/&lt;/g, "<").replace(/&gt;/g, ">").replace(/&nbsp;/g, " ").trim();
 const strip = (s) => unesc(String(s || "").replace(/<[^>]+>/g, " ")).replace(/\s+/g, " ").trim();
 
-function parseCatalogue(html, q, page, limit) {
+function parseCatalogue(html, page) {
   const items = [];
   const seen = new Set();
-  const re = /<div[^>]*class="[^"]*as-carte[^"]*"[^>]*data-url="\/catalogue\/([a-z0-9-]+)\/"[^>]*>/gi;
+  const re = /<div[^>]*class="[^"]*as-carte[^"]*"[^>]*data-url="\/catalogue\/([a-z0-9._-]+)\/"[^>]*>/gi;
   let m;
   while ((m = re.exec(html))) {
     const slug = m[1];
@@ -35,8 +35,9 @@ function parseCatalogue(html, q, page, limit) {
     const thumb = (html.slice(m.index, end).match(/<img[^>]*src="(https:\/\/cdn\.jsdelivr\.net\/[^"]+)"/i) || [])[1] || cover;
     items.push({ slug, title: nom, cover: thumb || cover });
   }
-  const start = (page - 1) * limit;
-  return { total: items.length, page, items: items.slice(start, start + limit) };
+  // Dernière page d'après les liens de pagination du site.
+  const pages = Math.max(page, ...[...html.matchAll(/href="[^"]*[?&;]page=(\d+)/g)].map((p) => Number(p[1])));
+  return { page, pages, items };
 }
 
 async function anime(slug) {
@@ -100,12 +101,13 @@ const server = http.createServer(async (req, res) => {
   try {
     if (url.pathname === "/api/health") return res.end(JSON.stringify({ ok: true, source: BASE }));
     if (url.pathname === "/api/catalogue") {
-      const html = await fetchHtml(url.searchParams.get("q") ? `/recherche/${encodeURIComponent(url.searchParams.get("q"))}/` : "/catalogue/");
-      return res.end(JSON.stringify(parseCatalogue(html, url.searchParams.get("q") || "", Number(url.searchParams.get("page") || 1), Number(url.searchParams.get("limit") || 60))));
+      const page = Math.max(1, Number(url.searchParams.get("page")) || 1);
+      const query = new URLSearchParams({ search: url.searchParams.get("q") || "", page: String(page) });
+      return res.end(JSON.stringify(parseCatalogue(await fetchHtml(`/catalogue/?${query}`), page)));
     }
-    const a = url.pathname.match(/^\/api\/anime\/([\w-]+)\/$/);
+    const a = url.pathname.match(/^\/api\/anime\/([\w.-]+)\/$/);
     if (a) return res.end(JSON.stringify(await anime(a[1])));
-    const s = url.pathname.match(/^\/api\/anime\/([\w-]+)\/([a-z0-9-]+)\/([a-z0-9-]+)\/?$/);
+    const s = url.pathname.match(/^\/api\/anime\/([\w.-]+)\/([a-z0-9-]+)\/([a-z0-9-]+)\/?$/);
     if (s) return res.end(JSON.stringify(await season(s[1], s[2], s[3])));
     if (url.pathname === "/api/lien") return res.end(JSON.stringify(await lien(url.searchParams.get("j") || "", url.searchParams.get("l") || "")));
     res.statusCode = 404; res.end(JSON.stringify({ error: "not found" }));
