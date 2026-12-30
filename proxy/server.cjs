@@ -47,9 +47,10 @@ async function anime(slug) {
     .replace(/\s*\|\s*Anime-Sama.*$/i, "").trim() || slug.replace(/-/g, " ");
   const synopsis = strip((html.match(/id="synopsis"[^>]*>([\s\S]*?)<\/div>/i) || [])[1] || "")
     || strip((html.match(/class="[^"]*synopsis[^"]*"[^>]*>([\s\S]*?)<\/div>/i) || [])[1] || "");
+  // saison1, saison1hs, film, oav… et vostfr, vf, vf1, va… : la source en ajoute, on ne filtre pas.
   const seasons = [];
   const seen = new Set();
-  for (const m of html.matchAll(/panneauAnime\(\s*"([^"]+)"\s*,\s*"((?:saison\d+)\/(?:vostfr|vf))"\s*\)/g)) {
+  for (const m of html.matchAll(/panneauAnime\(\s*"([^"]+)"\s*,\s*"([a-z0-9-]+\/[a-z0-9-]+)\/?"\s*\)/g)) {
     if (m[1] === "nom") continue; // exemple dans un commentaire du template
     const key = m[2];
     if (seen.has(key)) continue;
@@ -104,7 +105,7 @@ const server = http.createServer(async (req, res) => {
     }
     const a = url.pathname.match(/^\/api\/anime\/([\w-]+)\/$/);
     if (a) return res.end(JSON.stringify(await anime(a[1])));
-    const s = url.pathname.match(/^\/api\/anime\/([\w-]+)\/(saison\d+)\/(vostfr|vf)\/?$/);
+    const s = url.pathname.match(/^\/api\/anime\/([\w-]+)\/([a-z0-9-]+)\/([a-z0-9-]+)\/?$/);
     if (s) return res.end(JSON.stringify(await season(s[1], s[2], s[3])));
     if (url.pathname === "/api/lien") return res.end(JSON.stringify(await lien(url.searchParams.get("j") || "", url.searchParams.get("l") || "")));
     res.statusCode = 404; res.end(JSON.stringify({ error: "not found" }));

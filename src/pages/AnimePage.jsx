@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { getAnime, getSeason } from "@/api/proxy";
 
@@ -7,24 +7,33 @@ export default function AnimePage() {
   const navigate = useNavigate();
   const [anime, setAnime] = useState(null);
   const [season, setSeason] = useState(null);
-  const [episodes, setEpisodes] = useState([]);
+  const [episodes, setEpisodes] = useState(null); // null : en cours de chargement
   const [error, setError] = useState("");
+  const [seasonError, setSeasonError] = useState("");
+  const request = useRef(0); // seule la dernière demande a le droit d'écrire l'état
 
   useEffect(() => {
+    const id = ++request.current;
     setAnime(null);
     setSeason(null);
-    setEpisodes([]);
-    getAnime(slug).then(setAnime).catch((e) => setError(String(e.message || e)));
+    setEpisodes(null);
+    setError("");
+    setSeasonError("");
+    getAnime(slug)
+      .then((data) => id === request.current && setAnime(data))
+      .catch((e) => id === request.current && setError(String(e.message || e)));
   }, [slug]);
 
   const openSeason = async (s) => {
+    const id = ++request.current;
     setSeason(s);
-    setEpisodes([]);
+    setEpisodes(null);
+    setSeasonError("");
     try {
       const data = await getSeason(slug, s.saison, s.lang);
-      setEpisodes(data.episodes);
+      if (id === request.current) setEpisodes(data.episodes);
     } catch (e) {
-      setError(String(e.message || e));
+      if (id === request.current) setSeasonError(String(e.message || e));
     }
   };
 
@@ -54,8 +63,12 @@ export default function AnimePage() {
       {season && (
         <>
           <h2 className="mt-8 text-lg font-bold">Épisodes — {season.name} ({season.lang.toUpperCase()})</h2>
-          {episodes.length === 0 ? (
+          {seasonError ? (
+            <p className="mt-3 text-red-400">{seasonError}</p>
+          ) : !episodes ? (
             <p className="mt-3 text-muted">Chargement…</p>
+          ) : episodes.length === 0 ? (
+            <p className="mt-3 text-muted">Aucun épisode disponible.</p>
           ) : (
             <div className="mt-3 grid grid-cols-4 gap-2 sm:grid-cols-6 md:grid-cols-8">
               {episodes.map((ep) => (

@@ -2,6 +2,9 @@ import { useEffect, useState } from "react";
 import { Link, useParams, useNavigate } from "react-router-dom";
 import { getSeason, resolveLien } from "@/api/proxy";
 
+// Seules les adresses web sont chargées dans l'iframe.
+const webUrl = (u) => (/^(https?:)?\/\//i.test(u || "") ? u : "");
+
 export default function WatchPage() {
   const { slug, saison, lang, ep } = useParams();
   const navigate = useNavigate();
@@ -9,23 +12,42 @@ export default function WatchPage() {
   const [player, setPlayer] = useState(0);
   const [url, setUrl] = useState("");
   const [error, setError] = useState("");
+  const [playerError, setPlayerError] = useState("");
 
   useEffect(() => {
+    let stale = false;
     setSeason(null);
-    setUrl("");
     setPlayer(0);
-    getSeason(slug, saison, lang).then(setSeason).catch((e) => setError(String(e.message || e)));
+    setError("");
+    getSeason(slug, saison, lang)
+      .then((data) => !stale && setSeason(data))
+      .catch((e) => !stale && setError(String(e.message || e)));
+    return () => {
+      stale = true;
+    };
   }, [slug, saison, lang]);
 
   const episode = season?.episodes?.[Number(ep) - 1];
-  const current = episode?.players?.[player];
+  // Le lecteur choisi peut manquer sur l'épisode suivant : on retombe alors sur le premier.
+  const active = episode?.players?.[player] ? player : 0;
+  const current = episode?.players?.[active];
 
   useEffect(() => {
-    if (!season || !current?.id) return;
+    setUrl("");
+    setPlayerError("");
+    if (!season || !episode) return;
+    const show = (u) => (webUrl(u) ? setUrl(u) : setPlayerError("Lien indisponible, essaie un autre lecteur."));
+    if (!current) return setPlayerError("Aucun lecteur pour cet épisode.");
+    if (!current.id) return show(current.url);
+
+    let stale = false;
     resolveLien(season.epsJeton, current.id)
-      .then((r) => setUrl(r.u || ""))
-      .catch((e) => setError(String(e.message || e)));
-  }, [season, current]);
+      .then((r) => !stale && show(r?.u))
+      .catch((e) => !stale && setPlayerError(String(e.message || e)));
+    return () => {
+      stale = true;
+    };
+  }, [season, episode, current]);
 
   if (error) return <div className="mx-auto max-w-5xl px-4 py-10 text-red-400">{error}</div>;
   if (!season) return <div className="mx-auto max-w-5xl px-4 py-10 text-muted">Chargement…</div>;
@@ -46,16 +68,16 @@ export default function WatchPage() {
         {url ? (
           <iframe key={url} src={url} className="h-full w-full" allowFullScreen title="Lecteur" />
         ) : (
-          <div className="flex h-full items-center justify-center text-muted">Résolution du lien…</div>
+          <div className="flex h-full items-center justify-center text-muted">{playerError || "Résolution du lien…"}</div>
         )}
       </div>
 
       <div className="mt-4 flex flex-wrap gap-2">
         {episode.players.map((p, i) => (
           <button
-            key={p.id}
+            key={p.index}
             onClick={() => setPlayer(i)}
-            className={`rounded-lg px-3 py-2 text-sm font-semibold ${i === player ? "bg-primary text-white" : "border border-border bg-surface hover:border-primary"}`}
+            className={`rounded-lg px-3 py-2 text-sm font-semibold ${i === active ? "bg-primary text-white" : "border border-border bg-surface hover:border-primary"}`}
           >
             {p.player} {p.host ? `(${p.host})` : ""}
           </button>
